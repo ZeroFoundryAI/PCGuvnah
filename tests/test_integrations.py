@@ -8,11 +8,12 @@ from pcguvnah.telemetry import nvidia
 
 
 class AdapterTests(unittest.TestCase):
+    @patch("pcguvnah.telemetry.gpu", new=lambda: None)
     @patch.dict("os.environ", {"SystemRoot": "system"})
     @patch("pcguvnah.telemetry.subprocess.check_output")
     def test_sensor(self, call):
         call.side_effect = ["3, 150, 400, 70", "N/A, 0, 0, N/A", OSError()]
-        self.assertEqual(nvidia()["free"], 250)
+        self.assertEqual(nvidia()["free"], 150)
         self.assertIsNone(nvidia())
         self.assertIsNone(nvidia())
 

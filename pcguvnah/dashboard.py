@@ -11,6 +11,7 @@ from tkinter import filedialog
 from .advisor import MODEL, advise
 from .auto import configure, preference, resume
 from .signals import live, extra_hold
+from .widget import show as show_widget, start_saved
 from .benchmark import compare
 from .folders import audit
 from .policy import Need, Policy
@@ -117,6 +118,7 @@ class Dashboard:
             page = panel(root, BG)
             self.pages.append(page)
             builder(page)
+        action(nav, "Widget", show_widget).pack(side="left")
         self.show(0)
         self.poll()
         self.sample()
@@ -160,6 +162,8 @@ class Dashboard:
     def set_mode(self, mode):
         try:
             configure(mode)
+            if mode != "off":
+                start_saved()
             self.auto_info.config(text="Updating controller…")
         except (OSError, RuntimeError):
             self.auto_info.config(
@@ -177,7 +181,7 @@ class Dashboard:
             )
             self.auto_info.config(text=state)
             self.limits.config(
-                text=f"Background workers at reduced priority   {data['adjusted']}\nCPU slots reserved   {data['reserve']}\nBackground GPU jobs   {'waiting' if data['protect_gpu'] else 'normal'}\nBackground RAM requests   {'waiting' if data['protect_ram'] else 'normal'}"
+                text=f"Background workers at reduced priority   {data['adjusted']}\nManaged queue slots reserved   {data['reserve']}\nBackground GPU jobs   {'on hold' if data['protect_gpu'] else 'normal'}\nBackground RAM requests   {'on hold' if data['protect_ram'] else 'normal'}"
             )
         else:
             self.auto_info.config(
@@ -527,7 +531,14 @@ class Dashboard:
             self.run(lambda: advise(state, need, hold, self.policy), finish)
 
     def sample(self):
-        self.run(self.monitor.read, self.display)
+        signal = live()
+        if signal.get("in_game") and signal.get("load"):
+            # Avoid competing with the foreground game for process scans.
+            self.display(
+                dict(signal["load"], processes=[], rate=None, volumes={}, light=True)
+            )
+        else:
+            self.run(self.monitor.read, self.display)
 
     def display(self, s):
         self.state = s if isinstance(s, dict) else None
@@ -536,7 +547,7 @@ class Dashboard:
             self.policy.observe(s)
             signal = live()
             caption = (
-                f"●   AUTO   /   {signal['activity'].upper()}   /   {signal['adjusted']} REDUCED"
+                f"●   AUTO   /   {('GAME' if signal.get('game') == 'playing' else signal['activity']).upper()}   /   {signal['adjusted']} REDUCED"
                 if signal
                 else "●   LOCAL   /   LIVE"
             )
@@ -584,6 +595,11 @@ class Dashboard:
             lines = [f"{k}  {v[0]} / {v[1]} GiB free" for k, v in s["volumes"].items()]
             if io:
                 lines.append(f"Read {io[0]}   /   Write {io[1]} MiB/s")
+            if s.get("light"):
+                self.proc.config(
+                    text="Process detail paused while a game is in front"
+                )
+                lines.append("Drive scans paused")
             self.storage.config(text="\n".join(lines))
         else:
             self.status.config(text="●   DATA STALE", fg=GOLD)
@@ -617,6 +633,7 @@ class Dashboard:
 
 def dashboard():
     resume()
+    start_saved()
     root = tk.Tk()
     Dashboard(root)
     root.mainloop()

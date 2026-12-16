@@ -6,9 +6,13 @@ from pathlib import Path
 from time import monotonic
 
 import psutil
+from .sensors import gpu
 
 
 def nvidia():
+    direct = gpu()
+    if direct is not None:
+        return direct
     root = os.environ.get("SystemRoot")
     if not root:
         return None
@@ -17,7 +21,7 @@ def nvidia():
         line = subprocess.check_output(
             [
                 str(path),
-                "--query-gpu=utilization.gpu,memory.used,memory.total,temperature.gpu",
+                "--query-gpu=utilization.gpu,memory.free,memory.total,temperature.gpu",
                 "--format=csv,noheader,nounits",
             ],
             timeout=3,
@@ -25,10 +29,10 @@ def nvidia():
             stderr=subprocess.DEVNULL,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         ).splitlines()[0]
-        busy, used, total, temp = map(int, line.split(","))
-        if not (0 <= used <= total and 0 <= busy <= 100 and 0 < temp < 150):
+        busy, free, total, temp = map(int, line.split(","))
+        if not (0 <= free <= total and total and 0 <= busy <= 100 and 0 < temp < 150):
             return None
-        return dict(busy=busy, free=total - used, total=total, temp=temp)
+        return dict(busy=busy, free=free, total=total, temp=temp)
     except (OSError, subprocess.SubprocessError, ValueError, IndexError):
         return None
 

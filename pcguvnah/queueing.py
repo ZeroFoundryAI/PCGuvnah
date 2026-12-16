@@ -164,13 +164,20 @@ def run(
                             state, job.need, [j.need for j, _, _ in active.values()]
                         )
                     )
-                    if not reason and signal:
-                        reason = extra_hold(
+                    if signal:
+                        regulation = extra_hold(
                             policy.slots,
                             job.need,
                             [j.need for j, _, _ in active.values()],
                             signal,
                         )
+                        if regulation and signal.get("game") in (
+                            "launching",
+                            "playing",
+                        ):
+                            # A game can last longer than the usual admission timeout.
+                            last_progress = now
+                        reason = reason or regulation
                     if reason:
                         if reason != previous:
                             event("hold", i, reason)

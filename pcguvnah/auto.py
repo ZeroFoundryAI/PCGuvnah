@@ -13,7 +13,8 @@ import psutil
 
 from .advisor import codex, numeric
 from .policy import capacity
-from .priority import CATEGORIES, Demand, focus
+from .priority import CATEGORIES, Demand, focus, inventory
+from .activity import Game, Evidence, GAME
 from .signals import home, read
 from .telemetry import snapshot
 
@@ -143,8 +144,9 @@ class Regulator:
         self.gpu_busy = False
         self.ram_low = False
         self.selected = set()
+        self.contenders = set()
 
-    def step(self, kind, state, load, mode):
+    def step(self, kind, state, load, mode, game=False):
         active = kind not in ("idle", "unknown")
         gpu = state["gpu"]
         self.gpu_hot = bool(gpu and gpu["temp"] >= (76 if self.gpu_hot else 82))
@@ -153,14 +155,15 @@ class Regulator:
             and gpu
             and (gpu["busy"] >= (65 if self.gpu_busy else 85) or gpu["free"] < 768)
         )
-        self.ram_low = active and state["free"] < (2560 if self.ram_low else 2048)
+        floor = 4096 if game else 2048
+        self.ram_low = active and state["free"] < floor + (512 if self.ram_low else 0)
         focus_mode = mode == "focus" or kind in {
             "creative",
             "games",
             "meeting",
             "graphics",
         }
-        high = state["cpu"] >= (50 if focus_mode else 65)
+        high = state["cpu"] >= (40 if game else 50 if focus_mode else 65)
         contested = bool(load and load[0][0] >= 18 and state["cpu"] >= 40)
         self.streak = self.streak + 1 if active and (high or contested) else 0
         self.quiet = (
@@ -172,7 +175,25 @@ class Regulator:
             self.protect = False
         elif self.streak >= 2:
             self.protect = True
-        eligible = [key for pct, key in load if pct >= 3] if self.protect else []
+        # Require sustained activity before lowering smaller workers in games.
+        contenders = {key for pct, key in load if game and pct >= 1.5}
+        eligible = (
+            [
+                key
+                for pct, key in load
+                if pct >= 3
+                or (
+                    game
+                    and (
+                        (key in self.selected and pct >= 0.75)
+                        or key in self.contenders & contenders
+                    )
+                )
+            ]
+            if self.protect
+            else []
+        )
+        self.contenders = contenders
         targets = sorted(eligible, key=lambda key: key not in self.selected)[:8]
         self.selected = set(targets)
         reserve = (
@@ -181,8 +202,8 @@ class Regulator:
             else 0
         )
         return dict(
-            reserve=reserve,
-            protect_gpu=self.gpu_hot or self.gpu_busy,
+            reserve=self.slots - max(1, self.slots // 3) if game else reserve,
+            protect_gpu=game or self.gpu_hot or self.gpu_busy,
             protect_ram=self.ram_low,
             protect_cpu=self.protect,
         ), targets
@@ -209,12 +230,12 @@ class Guard:
             self.close()
         if not self.child:
             if not targets:
-                return 0
+                return []
             self.child = spawn("pcguvnah.priority", pipe=True)
         try:
             self.child.stdin.write(json.dumps(targets) + "\n")
             self.child.stdin.flush()
-            n = int(self.child.stdout.readline())
+            n = json.loads(self.child.stdout.readline())
             if not n and not targets:
                 self.close()
             return n
@@ -250,14 +271,25 @@ def observe():
             advice = Advisor()
             engine = Regulator(capacity())
             demand = Demand()
+            game = Game()
+            proof = Evidence()
             previous = None
+            tracking = None
+            attempted = None
             gpu = None
             next_gpu = 0
             psutil.cpu_percent(None)
             while (mode := preference()) in ("local", "codex"):
                 started = time.monotonic()
-                front, kind = focus()
-                load = demand.sample(front)
+                parents = {}
+                names = inventory(parents)
+                front, kind = focus(names)
+                clients = [p for p, n in names.items() if n == GAME]
+                phase = game.detect(names.values(), started)
+                gaming = phase != "off"
+                if gaming:
+                    kind = "games"
+                load = demand.sample(front, names, parents, gaming)
                 check = started >= next_gpu
                 s = snapshot(check)
                 if check:
@@ -271,9 +303,31 @@ def observe():
                     or s["free"] < 2048
                     or bool(gpu and (gpu["busy"] >= 85 or gpu["temp"] >= 82))
                 )
-                choice = advice.step(mode == "codex", kind, s, len(load), pressure)
-                limits, targets = engine.step(kind, s, load, choice)
-                adjusted = guard.update(targets)
+                choice = advice.step(
+                    mode == "codex" and not gaming, kind, s, len(load), pressure
+                )
+                if gaming:
+                    choice = "focus"
+                    advice.status = "paused for game"
+                limits, targets = engine.step(kind, s, load, choice, gaming)
+                keys = guard.update(targets)
+                adjusted = len(keys)
+                ended = proof.game_on and not gaming
+                extra = proof.record(time.time(), kind, phase, s, keys, names, limits)
+                extra["in_game"] = names.get(front) == GAME or (not front and gaming)
+                extra["slots"] = engine.slots
+                if not gaming:
+                    attempted = None
+                if proof.game and gaming:
+                    frames = read("frames.json", {})
+                    if (
+                        isinstance(frames, dict)
+                        and frames.get("start") == proof.game["start"]
+                    ):
+                        proof.game["frames"] = frames
+                extra["busy_workers"] = len(load)
+                if ended:
+                    store("last-game.json", proof.game)
                 current = dict(
                     activity=kind,
                     mode=mode,
@@ -292,7 +346,20 @@ def observe():
                     if not changes or changes[-1] != event:
                         store("transitions.json", [*changes[-31:], event])
                     previous = current
-                store("live.json", dict(running=True, time=time.time(), **current))
+                store(
+                    "live.json",
+                    dict(running=True, time=time.time(), **current, **extra),
+                )
+                if (
+                    len(clients) == 1
+                    and attempted != clients[0]
+                    and (tracking is None or tracking.poll() is not None)
+                ):
+                    attempted = clients[0]
+                    try:
+                        tracking = spawn("pcguvnah.frames")
+                    except OSError:
+                        pass
                 time.sleep(max(0.05, INTERVAL - (time.monotonic() - started)))
         finally:
             guard.close()
@@ -316,4 +383,9 @@ def resume():
 
 
 if __name__ == "__main__":
-    observe()
+    while preference() in ("local", "codex"):
+        try:
+            observe()
+            break
+        except (OSError, RuntimeError, psutil.Error, subprocess.SubprocessError):
+            time.sleep(INTERVAL)

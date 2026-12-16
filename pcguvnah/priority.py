@@ -53,12 +53,32 @@ CATEGORIES = {
     "assistant": {"chatgpt.exe", "codex.exe", "claude.exe", "ollama.exe"},
     "browser": {"chrome.exe", "firefox.exe", "brave.exe", "msedge.exe"},
     "meeting": {"zoom.exe", "ms-teams.exe", "teams.exe", "discord.exe"},
-    "games": {"steam.exe", "epicgameslauncher.exe", "gamebar.exe"},
+    "games": {
+        "steam.exe",
+        "epicgameslauncher.exe",
+        "gamebar.exe",
+        "example-game.exe",
+    },
 }
 
 
 class LastInput(ctypes.Structure):
     _fields_ = [("cbSize", wintypes.UINT), ("dwTime", wintypes.DWORD)]
+
+
+class Entry(ctypes.Structure):
+    _fields_ = [
+        ("size", wintypes.DWORD),
+        ("use", wintypes.DWORD),
+        ("pid", wintypes.DWORD),
+        ("heap", ctypes.c_size_t),
+        ("module", wintypes.DWORD),
+        ("threads", wintypes.DWORD),
+        ("parent", wintypes.DWORD),
+        ("base", wintypes.LONG),
+        ("flags", wintypes.DWORD),
+        ("exe", wintypes.WCHAR * 260),
+    ]
 
 
 if os.name == "nt":
@@ -73,6 +93,29 @@ if os.name == "nt":
     kernel.CreateEventW.restype = wintypes.HANDLE
     kernel.OpenEventW.restype = wintypes.HANDLE
     kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    kernel.Process32FirstW.argtypes = [wintypes.HANDLE, ctypes.POINTER(Entry)]
+    kernel.Process32NextW.argtypes = kernel.Process32FirstW.argtypes
+
+
+def inventory(parents=None):
+    """One Windows snapshot instead of opening every process for a name."""
+    handle = kernel.CreateToolhelp32Snapshot(2, 0)
+    if handle == wintypes.HANDLE(-1).value:
+        return {}
+    entry = Entry()
+    entry.size = ctypes.sizeof(Entry)
+    result = {}
+    try:
+        more = kernel.Process32FirstW(handle, ctypes.byref(entry))
+        while more:
+            result[entry.pid] = entry.exe.lower()
+            if parents is not None:
+                parents[entry.pid] = entry.parent
+            more = kernel.Process32NextW(handle, ctypes.byref(entry))
+    finally:
+        kernel.CloseHandle(handle)
+    return result
 
 
 def mark(pid):
@@ -99,7 +142,7 @@ def session(pid):
     return value.value
 
 
-def focus():
+def focus(names=None):
     """No keystrokes, titles, URLs, document paths or input events."""
     pid = wintypes.DWORD()
     handle = user.GetForegroundWindow()
@@ -108,7 +151,7 @@ def focus():
         return 0, "unknown"
     user.GetWindowThreadProcessId(handle, ctypes.byref(pid))
     try:
-        name = psutil.Process(pid.value).name().lower()
+        name = (names or {}).get(pid.value) or psutil.Process(pid.value).name().lower()
     except (psutil.Error, OSError):
         return 0, "unknown"
     if name in {"lockapp.exe", "logonui.exe", "screensaver.scr"}:
@@ -129,24 +172,21 @@ class Demand:
         self.session = session(self.own.pid)
         self.exempt = {self.own.pid, *(p.pid for p in self.own.parents())}
 
-    def sample(self, front):
+    def sample(self, front, names, parents, game=False):
         now = monotonic()
         scale = 100 / max(0.01, now - self.last) / (psutil.cpu_count() or 1)
         current = {}
         load = []
-        for p in psutil.process_iter():
+        for pid, name in names.items():
+            if pid == front or pid in self.exempt or name not in WORKERS:
+                continue
             try:
-                if (
-                    p.pid == front
-                    or p.pid in self.exempt
-                    or p.name().lower() not in WORKERS
-                ):
-                    continue
+                p = psutil.Process(pid)
                 with p.oneshot():
                     if (
-                        p.ppid() == front
+                        parents.get(pid, 0) == front
                         or protected(p.pid)
-                        or protected(p.ppid())
+                        or protected(parents.get(pid, 0))
                         or p.username() != self.owner
                         or session(p.pid) != self.session
                     ):
@@ -155,7 +195,7 @@ class Demand:
                     cpu = p.cpu_times()
                     current[key] = cpu.user + cpu.system
                     pct = (current[key] - self.previous.get(key, current[key])) * scale
-                    if pct >= 3:
+                    if pct >= (0.75 if game else 3):
                         load.append((pct, key))
             except (psutil.Error, OSError):
                 continue
@@ -184,21 +224,28 @@ class PriorityLease:
         return True
 
     def sync(self, targets):
-        front, kind = focus()
+        parents = {}
+        names = inventory(parents)
+        front, kind = focus(names)
         selected = {tuple(item) for item in targets[:8]}
         for key in list(self.changed):
             if key not in selected:
                 self.restore(key)
         wanted = set()
-        if front and kind not in {"idle", "unknown"}:
+        if front and kind not in {"idle", "unknown"} and targets:
+            lineage = set()
+            ancestor = front
+            while ancestor and ancestor not in lineage:
+                lineage.add(ancestor)
+                ancestor = parents.get(ancestor, 0)
             for pid, born in targets[:8]:
                 try:
                     p = psutil.Process(pid)
                     if (
                         pid == front
                         or protected(pid)
-                        or protected(p.ppid())
-                        or p.ppid() == front
+                        or protected(parents.get(pid, 0))
+                        or parents.get(pid, 0) == front
                         or p.create_time() != born
                         or p.name().lower() not in WORKERS
                         or p.username() != self.owner
@@ -206,9 +253,7 @@ class PriorityLease:
                         or p.pid == os.getpid()
                     ):
                         continue
-                    if any(
-                        parent.pid == pid for parent in psutil.Process(front).parents()
-                    ):
+                    if pid in lineage or pid not in parents or front not in parents:
                         continue
                     key = (pid, born)
                     if key in self.changed:
@@ -220,7 +265,7 @@ class PriorityLease:
                         or p.nice() != psutil.NORMAL_PRIORITY_CLASS
                     ):
                         continue
-                    if focus()[0] != front:
+                    if focus(names)[0] != front:
                         break
                     p.nice(psutil.BELOW_NORMAL_PRIORITY_CLASS)
                     self.changed[key] = p
@@ -254,7 +299,8 @@ def serve():
             line = sys.stdin.readline()
             if not line:
                 break
-            print(lease.sync(json.loads(line)), flush=True)
+            lease.sync(json.loads(line))
+            print(json.dumps(list(lease.changed)), flush=True)
             deadline = monotonic() + 15
     finally:
         for _ in range(3):

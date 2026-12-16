@@ -92,6 +92,10 @@ class PolicyTests(unittest.TestCase):
 
 class LocalTests(unittest.TestCase):
     def setUp(self):
+        # Unit-test admission independently of the desktop's live game session.
+        signal = patch("pcguvnah.queueing.live", return_value={})
+        signal.start()
+        self.addCleanup(signal.stop)
         temp = TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)

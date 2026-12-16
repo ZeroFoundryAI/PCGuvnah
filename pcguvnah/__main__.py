@@ -15,6 +15,7 @@ def main():
     auto.add_argument(
         "mode", choices=("codex", "local", "off", "status"), nargs="?", default="status"
     )
+    commands.add_parser("widget", help="Show the desktop widget")
     bench = commands.add_parser("compare", help="Run paired vector search batches")
     bench.add_argument("--pairs", type=int, default=8)
     plan = commands.add_parser(
@@ -46,15 +47,26 @@ def main():
 
         if args.mode != "status":
             import time
+
             configure(args.mode)
             for _ in range(80):
-                signal=live()
-                if (args.mode=="off" and not signal) or signal.get("mode")==args.mode:
+                signal = live()
+                if (args.mode == "off" and not signal) or signal.get(
+                    "mode"
+                ) == args.mode:
                     break
-                time.sleep(.1)
+                time.sleep(0.1)
             else:
-                raise RuntimeError("Controller did not acknowledge the mode change. Check auto status.")
+                raise RuntimeError(
+                    "Controller did not acknowledge the mode change. Check auto status."
+                )
         print(json.dumps(dict(preference=preference(), controller=live())))
+    elif args.command == "widget":
+        from .widget import show
+        from .auto import resume
+
+        resume()
+        show()
     elif args.command == "compare":
         from .benchmark import compare
 
