@@ -26,6 +26,13 @@ def main():
     plan.add_argument("--mode", choices=["interactive", "batch"], default="interactive")
     commands.add_parser("mcp", help="Serve stdio capacity and leases")
     commands.add_parser("status", help="Print aggregate resource numbers")
+    ask = commands.add_parser(
+        "advise",
+        help="Ask Codex via ChatGPT about an aggregate snapshot and job estimates",
+    )
+    ask.add_argument("--threads", type=int, default=2)
+    ask.add_argument("--ram", type=int, default=1024, help="RAM in MiB")
+    ask.add_argument("--vram", type=int, default=0, help="VRAM in MiB")
     args = parser.parse_args()
     if args.command == "compare":
         from .benchmark import compare
@@ -37,6 +44,18 @@ def main():
                 )
             )
         )
+    elif args.command == "advise":
+        from .advisor import MODEL, advise
+        from .policy import Need, Policy
+        from .telemetry import snapshot
+
+        need = Need(args.threads, args.ram, args.vram)
+        policy = Policy()
+        state = snapshot(interval=0.3)
+        policy.observe(state)
+        reason = policy.hold(state, need)
+        print("HOLD / " + reason if reason else "FITS", flush=True)
+        print(MODEL, advise(state, need, reason, policy))
     elif args.command == "plan":
         from .plans import execute
 

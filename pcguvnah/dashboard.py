@@ -4,10 +4,11 @@ import json
 from collections import deque
 from queue import Queue, Empty
 from threading import Thread, Event
+from time import strftime
 import tkinter as tk
 from tkinter import filedialog
 
-from .advisor import advise
+from .advisor import MODEL, advise
 from .benchmark import compare
 from .folders import audit
 from .policy import Need, Policy
@@ -216,19 +217,20 @@ class Dashboard:
         ).pack(anchor="w")
         ai = panel(page, padx=20, pady=14)
         ai.pack(fill="both", expand=True, pady=(10, 0))
-        label(ai, "Local AI explanation", 14, FG, True).pack(anchor="w")
+        label(ai, f"Codex   /   {MODEL}", 14, FG, True).pack(anchor="w")
         label(
             ai,
-            "Sends numbers and the current decision to local Ollama on request. Generating text uses extra resources.",
+            "Ask Codex sends capacity numbers, job estimates and the decision to OpenAI using your ChatGPT sign-in. Each request uses Codex allowance. No process names or commands are included.",
             10,
             SOFT,
             wraplength=760,
         ).pack(anchor="w", pady=5)
         row = panel(ai)
         row.pack(fill="x", pady=8)
-        self.model = field(row, "Installed model tag", "", 24)
-        self.ask = action(row, "Explain snapshot", self.explain)
+        self.ask = action(row, "Ask Codex", self.explain, True)
         self.ask.pack(side="left")
+        self.context = label(row, "", 9, SOFT)
+        self.context.pack(side="left", padx=12)
         self.advice = label(
             ai, "Model output is advisory only.", 10, SOFT, wraplength=740
         )
@@ -439,14 +441,18 @@ class Dashboard:
         spec = self.evaluate()
         if spec:
             self.ask.config(state="disabled")
-            self.advice.config(text="Asking local model…")
-            tag, state = self.model.get().strip(), self.state
+            self.advice.config(text="Asking Codex about this snapshot…")
+            state = self.state
+            need, hold = spec
+            self.context.config(
+                text=f"{self.sample_time}   /   {need.threads} threads   /   {need.ram} MiB RAM   /   {need.vram} MiB VRAM   /   {'HOLD' if hold else 'FITS'}"
+            )
 
             def finish(text):
                 self.ask.config(state="normal")
                 self.advice.config(text=text)
 
-            self.run(lambda: advise(tag, state, *spec), finish)
+            self.run(lambda: advise(state, need, hold, self.policy), finish)
 
     def sample(self):
         self.run(self.monitor.read, self.display)
@@ -454,6 +460,7 @@ class Dashboard:
     def display(self, s):
         self.state = s if isinstance(s, dict) else None
         if self.state:
+            self.sample_time = strftime("%H:%M:%S")
             self.policy.observe(s)
             self.status.config(text="●   LOCAL   /   LIVE", fg=MINT)
             g = s["gpu"]

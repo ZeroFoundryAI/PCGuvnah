@@ -6,7 +6,15 @@ The dashboard displays process names, memory, CPU and drive information. The fol
 
 The app has no analytics or automatic publishing. Local plan execution writes action codes, job numbers, hold reasons, exit status and duration under the PCGuvnah folder in local application data. The action file rotates at the start of a run after crossing 1 MiB. Learning optionally saves numeric memory peaks by broad job category in history.json. Close the app before removing that history to reset estimates. Your own jobs can write output or contact external services. Keep their console output private.
 
-Only the local explanation button contacts Ollama. MCP exposes aggregate resource figures and short-lived reservations to the connected client. Use a trusted client. Keep real job files, lease IDs, model tags, diagnostics, dumps, photos and screenshots out of Git.
+## Optional Codex requests
+
+Choosing **Ask Codex** or running `advise` sends a request to OpenAI via your locally authenticated Codex CLI. The app supplies a fixed instruction, CPU use and slot count, available and total RAM, GPU utilization, temperature and free and total VRAM if available, RAM and VRAM reserves, the requested thread and memory amounts, and the local verdict with its reason. It excludes process names, folder and drive data, job arguments, account identifiers, hardware serials, logs and chat history.
+
+The CLI manages authentication and its own environment and service metadata. PCGuvnah uses an ephemeral read-only session in a temporary folder with user configuration ignored, web search off and shell, plugin, hook, app and memory features disabled. The temporary schema contains only the expected response structure and decision. PCGuvnah does not save prompts or responses to its action history. Ephemeral mode is not a guarantee of zero service-side retention. Only use the advisor if you accept your account's data controls. Advice cannot start jobs or change policy.
+
+## Agent access
+
+MCP exposes aggregate resource figures and short-lived reservations to the connected client. Use a trusted client. Keep real job files, lease IDs, model tags, diagnostics, dumps, photos and screenshots out of Git.
 
 ## Publishing
 

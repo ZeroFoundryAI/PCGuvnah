@@ -19,7 +19,7 @@ Launch.cmd prefers the project environment and falls back to Python on PATH. For
 | Dashboard | What you can do |
 |---|---|
 | Workstation | Inspect CPU, RAM, GPU, VRAM, GPU temperature, disk activity, volume space and top processes. Sort by CPU or RAM. Count single-JSON folders without opening file contents. |
-| Job planner | Estimate whether one job fits right now. Optionally request a local explanation. |
+| Job planner | Estimate whether one job fits right now. Ask Codex to explain a single snapshot and suggest a measurable next step. |
 | Run queue | Open a trusted plan, review every command, then run or stop the queue. |
 | Compare runs | Compare the same six searches under both policies. Expect high CPU use for four pairs plus warm-up. |
 
@@ -57,7 +57,20 @@ With `--learn`, after three observations for a category the next CLI plan reserv
 
 ## Optional interfaces
 
-- **Ollama** – With a trusted local server on loopback port 11434, enter the exact local generation model tag in Job planner. The adapter checks locally listed capabilities, rejects cloud and embedding-only models and sends only numeric capacity, request values and the hold reason with its prompt. Responses are displayed as text. Model behavior and any upstream network activity depend on your server. The adapter was tested with simulated replies.
+### Ask Codex
+
+Open **Job planner**, enter CPU threads and memory in MiB, then select **Ask Codex**. The response includes a snapshot label so you can compare it with the changing live decision. The command below requests the same advice from the terminal.
+
+```powershell
+python -m pcguvnah advise --threads 2 --ram 1024 --vram 4096
+```
+
+Install the [Codex CLI](https://developers.openai.com/codex/cli/) on PATH and sign in with ChatGPT using `codex login`. Check with `codex login status`. Requires internet access, ChatGPT access to `gpt-6.3-astra` and available Codex usage. No API key is needed. Each request starts a separate [non-interactive Codex session](https://developers.openai.com/codex/noninteractive/) in a temporary folder. It does not join a chat or run continuously.
+
+The adapter checks the sign-in type, pins the model, verifies the CLI model banner and requires a structured reply matching the local decision. If unavailable or incompatible, the scheduler still works. There is no fallback provider. Only the **Ask Codex** button and the **advise** command request model inference. See [privacy](PRIVACY.md) before use.
+
+### Other integrations
+
 - **MCP** – Install `python -m pip install "mcp>=1.26,<2"`. Configure your client to run `python -m pcguvnah mcp` in this directory over stdio. The tools are `capacity_snapshot`, `request_resources` and `release_resources`. A request takes threads, ram_mib, optional vram_mib and a 1–300 second lifetime. A successful request returns a lease to release. Only clients using the same server process share the reservation book. A lease is advisory. It cannot run commands. Separate CLI queues, the GUI and other MCP servers have independent budgets.
 - **Blender** – The optional CUDA comparison uses two factory-scene renders. See [benchmark instructions](BENCHMARK.md). To schedule an actual render, use a trusted foreground Blender command with a VRAM estimate in your own plan.
 

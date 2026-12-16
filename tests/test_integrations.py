@@ -3,47 +3,11 @@ import json
 import unittest
 from unittest.mock import patch
 
-from pcguvnah.advisor import advise
 from pcguvnah.benchmark import compare
-from pcguvnah.policy import Need
 from pcguvnah.telemetry import nvidia
 
 
 class AdapterTests(unittest.TestCase):
-    def setUp(self):
-        self.s = dict(
-            cpu=20,
-            free=4000,
-            processes=["sensitive-name"],
-            gpu=dict(busy=20, free=500, temp=60, serial="sensitive-serial"),
-        )
-
-    @patch("pcguvnah.advisor.local_request")
-    def test_advice_fields(self, request):
-        request.side_effect = [
-            {"models": [{"name": "test"}]},
-            {"capabilities": ["completion"]},
-            {"response": "explanation"},
-        ]
-        self.assertEqual(advise("test", self.s, Need(), ""), "explanation")
-        data = json.dumps(request.call_args.args)
-        self.assertNotIn("sensitive", data)
-        self.assertNotIn("processes", data)
-        self.assertEqual(request.call_args.args[0], "/api/generate")
-
-    @patch("pcguvnah.advisor.local_request")
-    def test_declines_remote_and_embedding_models(self, request):
-        with self.assertRaises(ValueError):
-            advise("test-cloud", self.s, Need(), "")
-        request.assert_not_called()
-        for info in [
-            {"remote_host": "remote", "capabilities": ["completion"]},
-            {"capabilities": ["embedding"]},
-        ]:
-            request.side_effect = [{"models": [{"name": "test"}]}, info]
-            with self.assertRaises(ValueError):
-                advise("test", self.s, Need(), "")
-
     @patch.dict("os.environ", {"SystemRoot": "system"})
     @patch("pcguvnah.telemetry.subprocess.check_output")
     def test_sensor(self, call):
