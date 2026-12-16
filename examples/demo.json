@@ -1,0 +1,6 @@
+[
+  {"argv":["@python","-m","pcguvnah.search","7"],"threads":2,"ram":256,"category":"index"},
+  {"argv":["@python","-m","pcguvnah.search","8"],"threads":2,"ram":256,"category":"index","foreground":true},
+  {"argv":["@python","-m","pcguvnah.search","9"],"threads":2,"ram":256,"category":"index"},
+  {"argv":["@python","-m","pcguvnah.search","10"],"threads":2,"ram":256,"category":"index"}
+]

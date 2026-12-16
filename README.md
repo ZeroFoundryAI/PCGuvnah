@@ -1,0 +1,73 @@
+# PCGuvnah
+
+A Windows desktop app from Zero Foundry that queues local jobs when CPU, RAM or GPU capacity runs low. It runs under your account. No background installation, admin access, cloud account or AI model is required.
+
+**Measured on one workstation.** Six concurrent vector searches finished in 1.17 seconds with the scheduler and 3.16 seconds with default settings in the repeat test. Giving a Blender render exclusive GPU access cut peak additional VRAM by half, but the two renders together took longer. [See both experiments, all timed pairs and the limitations](BENCHMARK.md).
+
+## Start on Windows
+
+Use Python 3.12–3.14 with Tk. From the project folder in PowerShell run
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\Launch.cmd
+```
+
+Launch.cmd prefers the project environment and falls back to Python on PATH. For the CLI examples below, activate that environment or substitute its interpreter for `python`.
+
+| Dashboard | What you can do |
+|---|---|
+| Workstation | Inspect CPU, RAM, GPU, VRAM, GPU temperature, disk activity, volume space and top processes. Sort by CPU or RAM. Count single-JSON folders without opening file contents. |
+| Job planner | Estimate whether one job fits right now. Optionally request a local explanation. |
+| Run queue | Open a trusted plan, review every command, then run or stop the queue. |
+| Compare runs | Compare the same six searches under both policies. Expect high CPU use for four pairs plus warm-up. |
+
+## Try a queue
+
+Open **Run queue**, choose `examples/demo.json`, review it and select **Run reviewed jobs**. The four jobs use generated data. Job 1 requests foreground priority. Job numbers start at zero. For a CLI preview followed by an explicit run, use
+
+```powershell
+python -m pcguvnah status
+python -m pcguvnah plan examples/demo.json
+python -m pcguvnah plan examples/demo.json --apply --learn
+```
+
+**Treat a plan like an executable.** It runs with your permissions, inherits your environment and can change files. Only use commands you trust. Inspect the entire plan before using --apply. Preview evaluates each request separately. The runner rechecks the live budget and other active requests.
+
+A plan is an array of 1–128 objects. Keep real plans outside this checkout. Use absolute executable paths or `@python` for the current interpreter. The working directory is inherited. Use programs that stay running until their job completes.
+
+| Field | Meaning | Default |
+|---|---|---|
+| argv | Array of executable and arguments, passed without a shell | Required |
+| threads | CPU slots and requested BLAS / OpenMP thread limit | 1 |
+| ram | Estimated RAM in MiB | 256 |
+| vram | Estimated VRAM in MiB. Zero skips GPU checks. | 0 |
+| foreground | Give the job first consideration and normal Windows priority | false |
+| exclusive_gpu | Wait for all managed GPU jobs and exclude new ones until exit. Requires positive vram. | false |
+| category | index, render, compile, inference or other | other |
+
+The scheduler starts foreground jobs first when they fit. Smaller jobs can pass an oversized request. It uses the physical core count where available, with an affinity limit. Background children start at below-normal Windows priority. Only their own process tree inherits the thread settings. Native libraries can ignore them. Memory budgets control admission and do not enforce hard limits.
+
+Interactive mode holds new jobs at 90% CPU load or below a projected 2 GiB RAM reserve. CLI `--mode batch` uses 97% and 1 GiB. A GPU request also needs 512 MiB of headroom and GPU utilization below the mode threshold. The GPU gate closes at 82 °C and reopens below 76 °C. These are scheduling choices, not hardware safety ratings. The first NVIDIA GPU reported by nvidia-smi is monitored. Missing GPU data holds GPU requests. This version does not bind processes to devices.
+
+The queue subtracts active estimates from available memory, conservatively counting some memory already in use twice. After 45 seconds without progress and with no jobs running, the queue stops. A failed job stops further launches. Stop queue or Ctrl+C prevents new launches. Already launched jobs can finish. PCGuvnah never retunes unrelated processes, changes drivers, modifies power plans or deletes job outputs. Its scheduling changes expire with the child processes. A job's own side effects cannot be undone by the scheduler.
+
+With `--learn`, after three observations for a category the next CLI plan reserves at least 120% of the largest of the last eight sampled private memory peaks. The user estimate is always a floor. This simple estimator skips the other category. Omit the flag to ignore learned values. Samples may miss short peaks or memory used by separate services.
+
+## Optional interfaces
+
+- **Ollama** – With a trusted local server on loopback port 11434, enter the exact local generation model tag in Job planner. The adapter checks locally listed capabilities, rejects cloud and embedding-only models and sends only numeric capacity, request values and the hold reason with its prompt. Responses are displayed as text. Model behavior and any upstream network activity depend on your server. The adapter was tested with simulated replies.
+- **MCP** – Install `python -m pip install "mcp>=1.26,<2"`. Configure your client to run `python -m pcguvnah mcp` in this directory over stdio. The tools are `capacity_snapshot`, `request_resources` and `release_resources`. A request takes threads, ram_mib, optional vram_mib and a 1–300 second lifetime. A successful request returns a lease to release. Only clients using the same server process share the reservation book. A lease is advisory. It cannot run commands. Separate CLI queues, the GUI and other MCP servers have independent budgets.
+- **Blender** – The optional CUDA comparison uses two factory-scene renders. See [benchmark instructions](BENCHMARK.md). To schedule an actual render, use a trusted foreground Blender command with a VRAM estimate in your own plan.
+
+## Verify
+
+```powershell
+python -m unittest discover -s tests -v
+python -m pcguvnah compare --pairs 8
+```
+
+Install the optional MCP and Pillow packages to exercise their tests. See [privacy and publishing](PRIVACY.md). This preview does not run a system service, measure CPU temperatures or automatically change Docker, WSL, model storage, cache placement or running applications.
+
+[GNU GPL version 3](LICENSE)

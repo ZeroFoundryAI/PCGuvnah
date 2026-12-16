@@ -1,0 +1,16 @@
+# Only ship reviewed source files. Runtime data belongs outside this checkout.
+*
+!/.gitignore
+!/.gitattributes
+!/README.md
+!/LICENSE
+!/PRIVACY.md
+!/BENCHMARK.md
+!/requirements.txt
+!/Launch.cmd
+!/pcguvnah/
+!/pcguvnah/*.py
+!/tests/
+!/tests/test_*.py
+!/examples/
+!/examples/demo.json
