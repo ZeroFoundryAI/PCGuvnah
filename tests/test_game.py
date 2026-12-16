@@ -6,7 +6,7 @@ from unittest.mock import patch, Mock
 from pcguvnah.activity import Game, Evidence, GAME
 from pcguvnah.auto import Regulator
 from pcguvnah.frames import FrameStats
-from pcguvnah.priority import WORKERS
+from pcguvnah.priority import WORKERS, Demand, worker_times
 from pcguvnah.queueing import Job, run
 from pcguvnah.policy import Need, Policy
 from pcguvnah.widget import description, queue, work
@@ -22,6 +22,45 @@ def state(free=5200):
 
 
 class GameMode(unittest.TestCase):
+    @unittest.skipUnless(os.name == "nt", "Windows process times")
+    def test_worker_clock_and_identity(self):
+        import psutil
+
+        before = worker_times(os.getpid())
+        t = psutil.Process().cpu_times()
+        after = worker_times(os.getpid())
+        self.assertEqual(before[0], after[0])
+        self.assertLessEqual(before[1], t.user + t.system + 0.02)
+        self.assertGreaterEqual(after[1] + 0.02, t.user + t.system)
+
+    @patch("pcguvnah.priority.session", return_value=1)
+    @patch("pcguvnah.priority.protected", return_value=False)
+    @patch("pcguvnah.priority.psutil.Process")
+    @patch("pcguvnah.priority.worker_times")
+    def test_late_checks_and_reuse(self, clock, process, marked, session):
+        worker = process.return_value
+        worker.pid = 3
+        worker.username.return_value = "owner"
+        worker.name.return_value = "python.exe"
+        worker.ppid.return_value = 2
+        worker.create_time.return_value = 13
+        demand = Demand()
+        demand.exempt = set()
+        names = {1: "python.exe", 2: GAME, 3: "python.exe"}
+        clock.side_effect = [
+            (12, 0),
+            (12, 50),
+            (12, 50),
+            (12, 100),
+            (14, 100),
+            (14, 100),
+        ]
+        self.assertFalse(demand.sample(1, names))
+        marked.assert_not_called()
+        self.assertEqual(demand.sample(1, names)[0][1], (3, 13))
+        self.assertFalse(demand.sample(1, names))
+        self.assertFalse(demand.sample(1, names))
+
     def test_launcher_handoff_and_release(self):
         game = Game()
         launcher = {"example-game-launcher.exe"}

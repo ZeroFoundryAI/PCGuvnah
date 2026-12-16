@@ -93,6 +93,11 @@ if os.name == "nt":
     kernel.CreateEventW.restype = wintypes.HANDLE
     kernel.OpenEventW.restype = wintypes.HANDLE
     kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel.OpenProcess.restype = wintypes.HANDLE
+    kernel.GetProcessTimes.argtypes = [wintypes.HANDLE] + [
+        ctypes.POINTER(ctypes.c_ulonglong)
+    ] * 4
     kernel.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
     kernel.Process32FirstW.argtypes = [wintypes.HANDLE, ctypes.POINTER(Entry)]
     kernel.Process32NextW.argtypes = kernel.Process32FirstW.argtypes
@@ -116,6 +121,17 @@ def inventory(parents=None):
     finally:
         kernel.CloseHandle(handle)
     return result
+
+
+def activity_names():
+    """Use cached Windows image names. The priority helper checks fresh identities."""
+    names = {}
+    for proc in psutil.process_iter():
+        try:
+            names[proc.pid] = proc.name().lower()
+        except (psutil.Error, OSError):
+            continue
+    return names
 
 
 def mark(pid):
@@ -163,6 +179,26 @@ def focus(names=None):
     return pid.value, kind
 
 
+def worker_times(pid):
+    """One limited query for identity and CPU usage, only for potential workers."""
+    handle = kernel.OpenProcess(0x1000, False, pid)
+    if not handle:
+        raise OSError("Worker unavailable")
+    try:
+        start, exit_time, system, user_time = (ctypes.c_ulonglong() for _ in range(4))
+        if not kernel.GetProcessTimes(
+            handle,
+            ctypes.byref(start),
+            ctypes.byref(exit_time),
+            ctypes.byref(system),
+            ctypes.byref(user_time),
+        ):
+            raise OSError("Worker unavailable")
+        return start.value, (system.value + user_time.value) / 10_000_000
+    finally:
+        kernel.CloseHandle(handle)
+
+
 class Demand:
     def __init__(self):
         self.previous = {}
@@ -172,7 +208,7 @@ class Demand:
         self.session = session(self.own.pid)
         self.exempt = {self.own.pid, *(p.pid for p in self.own.parents())}
 
-    def sample(self, front, names, parents, game=False):
+    def sample(self, front, names, game=False):
         now = monotonic()
         scale = 100 / max(0.01, now - self.last) / (psutil.cpu_count() or 1)
         current = {}
@@ -181,22 +217,28 @@ class Demand:
             if pid == front or pid in self.exempt or name not in WORKERS:
                 continue
             try:
+                if session(pid) != self.session:
+                    continue
+                born, total = worker_times(pid)
+                key = pid, born
+                current[key] = total
+                pct = (total - self.previous.get(key, total)) * scale
+                if pct < (0.75 if game else 3):
+                    continue
+                # Only candidates need token and exemption lookups. Check again
+                # against a live handle before passing an identity to the helper.
                 p = psutil.Process(pid)
-                with p.oneshot():
-                    if (
-                        parents.get(pid, 0) == front
-                        or protected(p.pid)
-                        or protected(parents.get(pid, 0))
-                        or p.username() != self.owner
-                        or session(p.pid) != self.session
-                    ):
-                        continue
-                    key = (p.pid, p.create_time())
-                    cpu = p.cpu_times()
-                    current[key] = cpu.user + cpu.system
-                    pct = (current[key] - self.previous.get(key, current[key])) * scale
-                    if pct >= (0.75 if game else 3):
-                        load.append((pct, key))
+                parent = p.ppid()
+                if (
+                    parent == front
+                    or protected(pid)
+                    or protected(parent)
+                    or p.username() != self.owner
+                    or p.name().lower() != name
+                    or worker_times(pid)[0] != born
+                ):
+                    continue
+                load.append((pct, (pid, p.create_time())))
             except (psutil.Error, OSError):
                 continue
         self.last, self.previous = now, current

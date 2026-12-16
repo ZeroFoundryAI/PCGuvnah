@@ -13,7 +13,7 @@ import psutil
 
 from .advisor import codex, numeric
 from .policy import capacity
-from .priority import CATEGORIES, Demand, focus, inventory
+from .priority import CATEGORIES, Demand, focus, activity_names
 from .activity import Game, Evidence, GAME
 from .signals import home, read
 from .telemetry import snapshot
@@ -281,15 +281,14 @@ def observe():
             psutil.cpu_percent(None)
             while (mode := preference()) in ("local", "codex"):
                 started = time.monotonic()
-                parents = {}
-                names = inventory(parents)
+                names = activity_names()
                 front, kind = focus(names)
                 clients = [p for p, n in names.items() if n == GAME]
                 phase = game.detect(names.values(), started)
                 gaming = phase != "off"
                 if gaming:
                     kind = "games"
-                load = demand.sample(front, names, parents, gaming)
+                load = demand.sample(front, names, gaming)
                 check = started >= next_gpu
                 s = snapshot(check)
                 if check:
