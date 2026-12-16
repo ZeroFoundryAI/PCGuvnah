@@ -1,4 +1,4 @@
-"""Small, session-only PCGuvnah window. Uses existing signals, never scans apps."""
+"""Session widget. Only enumerate selectable tasks on an explicit user action."""
 
 import os
 import time
@@ -7,6 +7,8 @@ from tkinter import font
 
 from .auto import spawn, preference, resume, store
 from .signals import home, read, live
+from .target import candidates, choose
+from .priority import mark, unmark
 
 BG = "#0e1722"
 PANEL = "#192939"
@@ -38,10 +40,12 @@ def start_saved():
 def description(s):
     if not s:
         return "No live signal"
-    if s.get("game") == "playing":
+    if s.get("game_focus", True) and s.get("game") == "playing":
         return "GAME"
-    if s.get("game") == "launching":
+    if s.get("game_focus", True) and s.get("game") == "launching":
         return "GAME launching"
+    if s.get("target"):
+        return s["target"].capitalize()
     return s.get("activity", "monitoring").capitalize()
 
 
@@ -49,6 +53,8 @@ def work(s):
     if not s:
         return "Open Dashboard to check Auto"
     reduced = s["adjusted"]
+    if s.get("raised"):
+        return f"Primary CPU priority raised  ·  {reduced} reduced"
     if reduced:
         workers = ", ".join(
             f"{name.removesuffix('.exe')} ×{count}"
@@ -61,8 +67,13 @@ def work(s):
 def queue(s):
     if not s:
         return "Queue signal inactive"
-    if s.get("protect_ram"):
-        return "Managed queue  ·  Background starts on hold"
+    holds = [
+        label
+        for key, label in (("protect_ram", "RAM"), ("protect_disk", "disk"))
+        if s.get(key)
+    ]
+    if holds:
+        return "Background starts on hold  ·  " + " + ".join(holds)
     parts = []
     if s.get("reserve"):
         parts.append(f"{s['reserve']}/{s.get('slots', '?')} slots reserved")
@@ -96,6 +107,7 @@ class Widget:
         self.next_retry = time.monotonic() + 15
         self.last_frame = None
         self.dashboard = None
+        self.picker = None
         self.place(
             self.config.get("x", root.winfo_screenwidth() - self.width - 24),
             self.config.get("y", 54),
@@ -140,13 +152,107 @@ class Widget:
 
     def expand(self):
         self.more = not self.more
-        self.height = self.unit(HEIGHT + (156 if self.more else 0))
+        self.height = self.unit(HEIGHT + (208 if self.more else 0))
         self.place(self.x, self.y)
         self.draw(live())
 
     def open_app(self):
         if self.dashboard is None or self.dashboard.poll() is not None:
             self.dashboard = spawn("pcguvnah")
+
+    def choose_task(self):
+        if self.picker and self.picker.winfo_exists():
+            self.picker.lift()
+            return
+        if live().get("pinned"):
+            try:
+                choose(0)
+                return
+            except (ValueError, OSError, RuntimeError):
+                pass
+        win = self.picker = tk.Toplevel(self.root, bg=BG, padx=16, pady=14)
+        win.title("PCGuvnah  /  Choose task")
+        win.attributes("-topmost", self.pin)
+        tk.Label(
+            win,
+            text="Keep one task in focus",
+            bg=BG,
+            fg=WHITE,
+            font=("Segoe UI", 14, "bold"),
+        ).pack(anchor="w")
+        status = tk.Label(
+            win,
+            text="Follows the active window again when the task exits.",
+            bg=BG,
+            fg=SOFT,
+        )
+        status.pack(anchor="w", pady=(3, 12))
+        pane = tk.Frame(win, bg=PANEL)
+        pane.pack(fill="both", expand=True)
+        scroll = tk.Scrollbar(pane)
+        scroll.pack(side="right", fill="y")
+        items = tk.Listbox(
+            pane,
+            bg=PANEL,
+            fg=WHITE,
+            selectbackground=MINT,
+            selectforeground=BG,
+            exportselection=False,
+            width=48,
+            height=13,
+            font=("Segoe UI", 10),
+            bd=0,
+            highlightthickness=0,
+            yscrollcommand=scroll.set,
+        )
+        items.pack(fill="both", expand=True)
+        scroll.configure(command=items.yview)
+        rows = []
+
+        def refresh():
+            rows.clear()
+            items.delete(0, tk.END)
+            try:
+                rows.extend(candidates())
+            except OSError:
+                status.configure(text="Task list unavailable. Try refreshing.")
+            for worker, name, (pid, _) in rows:
+                items.insert(
+                    tk.END,
+                    f"  {'Worker' if worker else 'Window'}    {name}    ·    {pid}",
+                )
+
+        def select(event=None):
+            if not items.curselection():
+                status.configure(text="Select a window or worker first.")
+                return
+            try:
+                choose(*rows[items.curselection()[0]][2])
+            except (RuntimeError, ValueError, OSError) as exc:
+                status.configure(text=str(exc))
+                return
+            win.destroy()
+
+        items.bind("<Double-Button-1>", select)
+        win.bind("<Return>", select)
+        win.bind("<Escape>", lambda event: win.destroy())
+        for label, action in [
+            ("Use task", select),
+            ("Refresh", refresh),
+            ("Cancel", win.destroy),
+        ]:
+            tk.Button(
+                win,
+                text=label,
+                command=action,
+                bg=MINT if label == "Use task" else PANEL,
+                fg=BG if label == "Use task" else BLUE,
+                bd=0,
+                padx=13,
+                pady=6,
+            ).pack(side="left", padx=(0, 8), pady=(12, 0))
+        refresh()
+        items.focus_set()
 
     def box(self, x, y, w, h, color):
         self.canvas.create_rectangle(
@@ -187,8 +293,21 @@ class Widget:
         c = MINT if s else GOLD
         self.box(0, 0, WIDTH, 3, c)
         self.text(16, 24, "PCGuvnah", 16, WHITE, True)
-        self.text(115, 25, ("●  LIVE" if s else "●  OFFLINE"), 11, c, True)
-        self.button(241, 12, 57, "Unpin" if self.pin else "Pin", self.toggle)
+        self.text(
+            115,
+            25,
+            (
+                "●  SELECTED"
+                if s.get("pinned")
+                else "●  FOLLOWING"
+                if s
+                else "●  OFFLINE"
+            ),
+            11,
+            c,
+            True,
+        )
+        self.button(210, 12, 88, "On top  ✓" if self.pin else "On top", self.toggle)
         self.button(305, 12, 30, "✕", self.close)
         self.text(16, 59, description(s), 21, WHITE, True, 196)
         self.text(
@@ -231,10 +350,18 @@ class Widget:
                 info += "   ·   Heat limit"
             self.text(16, 144, info, 13, GOLD if gpu.get("thermal") else SOFT, True)
         self.box(15, 162, 322, 62, PANEL)
-        game = s.get("game_report") or read("last-game.json", {}) or {}
-        frames = game.get("frames", {})
+        current = (s.get("game_report") or {}).get("frames", {})
+        frames = current or (read("last-game.json", {}) or {}).get("frames", {})
         if frames:
-            prefix = "GAME" if s.get("game") == "playing" else "Last game"
+            prefix = (
+                "GAME" if current and s.get("game") == "playing" else "Last game"
+            )
+            if (
+                current
+                and s.get("game") == "playing"
+                and time.time() - frames.get("at", 0) > 5
+            ):
+                prefix = "Paused"
             self.text(
                 25,
                 180,
@@ -254,7 +381,7 @@ class Widget:
             self.text(25, 180, "Waiting for foreground frame data", 13, WHITE, True)
             self.text(25, 204, "Requires Intel PresentMon API 3.3", 12, SOFT)
         else:
-            self.text(25, 179, "CPU    /    Last minute", 12, SOFT, True)
+            self.text(25, 179, "Recent CPU", 12, SOFT, True)
             for i, n in enumerate(s.get("cpu_history", [])):
                 h = max(1, 25 * n / 100)
                 self.box(26 + 10 * i, 215 - h, 7, h, MINT)
@@ -262,7 +389,16 @@ class Widget:
         self.text(16, 268, queue(s), 12, SOFT)
         self.button(16, 292, 102, "Dashboard", self.open_app)
         self.button(125, 292, 93, "Less  −" if self.more else "Details  +", self.expand)
-        self.text(229, 305, "Drag to move", 12, SOFT)
+        if s.get("can_select"):
+            self.button(
+                225,
+                292,
+                110,
+                "Follow active" if s.get("pinned") else "Choose task",
+                self.choose_task,
+            )
+        else:
+            self.text(229, 305, "Drag to move", 12, SOFT)
         if self.more:
             self.text(
                 16,
@@ -288,10 +424,25 @@ class Widget:
                     12,
                     WHITE,
                 )
+            io = s.get("io") or {}
+            self.text(
+                16,
+                389,
+                f"Disk {io.get('disk_mib', '—')} MiB/s   ·   Network {io.get('net_mib', '—')} MiB/s",
+                12,
+                WHITE,
+            )
+            self.text(
+                16,
+                411,
+                f"{s.get('pressure') or 'No sustained issue'}   ·   Codex {s.get('ai', 'off')}",
+                12,
+                GOLD if s.get("pressure") else BLUE,
+            )
             for i, e in enumerate(s.get("events", [])[:4]):
                 self.text(
                     16,
-                    392 + i * 22,
+                    440 + i * 22,
                     time.strftime("%H:%M", time.localtime(e["at"])) + "   " + e["text"],
                     12,
                     SOFT,
@@ -303,6 +454,8 @@ class Widget:
             self.next_retry = time.monotonic() + 30
             resume()
         if s.get("in_game"):
+            if self.picker and self.picker.winfo_exists():
+                self.picker.destroy()
             if self.root.state() != "withdrawn":
                 self.root.withdraw()
         else:
@@ -312,7 +465,7 @@ class Widget:
             if self.last_frame != s.get("time") or not s:
                 self.draw(s)
                 self.last_frame = s.get("time")
-        self.root.after(1000, self.tick)
+        self.root.after(500, self.tick)
 
 
 def main():
@@ -325,10 +478,14 @@ def main():
             msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
         except OSError:
             return
-        root = tk.Tk()
-        app = Widget(root)
-        app.tick()
-        root.mainloop()
+        handle = mark(os.getpid())
+        try:
+            root = tk.Tk()
+            app = Widget(root)
+            app.tick()
+            root.mainloop()
+        finally:
+            unmark(handle)
 
 
 if __name__ == "__main__":

@@ -16,6 +16,10 @@ def main():
         "mode", choices=("codex", "local", "off", "status"), nargs="?", default="status"
     )
     commands.add_parser("widget", help="Show the desktop widget")
+    focus = commands.add_parser(
+        "focus", help="Select a local window owner or worker until it exits"
+    )
+    focus.add_argument("task", help="Process ID or follow")
     bench = commands.add_parser("compare", help="Run paired vector search batches")
     bench.add_argument("--pairs", type=int, default=8)
     plan = commands.add_parser(
@@ -61,6 +65,11 @@ def main():
                     "Controller did not acknowledge the mode change. Check auto status."
                 )
         print(json.dumps(dict(preference=preference(), controller=live())))
+    elif args.command == "focus":
+        from .target import choose
+
+        choose(0 if args.task == "follow" else int(args.task))
+        print("Selection sent. Check the widget for the live result.")
     elif args.command == "widget":
         from .widget import show
         from .auto import resume

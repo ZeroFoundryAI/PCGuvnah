@@ -1,6 +1,7 @@
 """Only the local review screen can start a plan. No model actions."""
 
 import json
+import os
 from collections import deque
 from queue import Queue, Empty
 from threading import Thread, Event
@@ -11,7 +12,8 @@ from tkinter import filedialog
 from .advisor import MODEL, advise
 from .auto import configure, preference, resume
 from .signals import live, extra_hold
-from .widget import show as show_widget, start_saved
+from .widget import show as show_widget, start_saved, description
+from .priority import mark, unmark
 from .benchmark import compare
 from .folders import audit
 from .policy import Need, Policy
@@ -129,7 +131,7 @@ class Dashboard:
         label(box, "Automatic regulation", 16, FG, True).pack(anchor="w")
         label(
             box,
-            "Protect the active app during contention. PCGuvnah can temporarily lower the CPU priority of busy background workers and hold new managed jobs. It runs after this window closes and resumes when you reopen the app.",
+            "Follow the active window or use Choose task in the widget. Auto can raise one supported app’s CPU priority, lower busy workers and hold new managed jobs. It stays active after this window closes.",
             10,
             SOFT,
             wraplength=760,
@@ -146,7 +148,7 @@ class Dashboard:
             ).pack(side="left", padx=(0, 10))
         label(
             box,
-            "Auto + Codex sends a broad activity category and aggregate load to OpenAI after a stable activity or pressure change. At most 6 automatic requests per 24 hours, at least 15 minutes apart. Uses your ChatGPT sign-in.",
+            "Auto + Codex sends a broad activity category, aggregate load and selection flag to OpenAI if pressure persists. Up to 6 automatic requests per 24 hours, at least 15 minutes apart. Uses your ChatGPT sign-in.",
             10,
             SOFT,
             wraplength=765,
@@ -177,11 +179,11 @@ class Dashboard:
             state = (
                 "Stopping…"
                 if mode == "off"
-                else f"Auto · {data['activity']}   /   {data['profile']}   /   Codex {data['ai']}   /   {data['requests']} of 6 calls"
+                else f"{'Selected' if data.get('pinned') else 'Following'} · {description(data)}   /   {data['profile']}   /   Codex {data['ai']}   /   {data['requests']} of 6 calls"
             )
             self.auto_info.config(text=state)
             self.limits.config(
-                text=f"Background workers at reduced priority   {data['adjusted']}\nManaged queue slots reserved   {data['reserve']}\nBackground GPU jobs   {'on hold' if data['protect_gpu'] else 'normal'}\nBackground RAM requests   {'on hold' if data['protect_ram'] else 'normal'}"
+                text=f"Primary CPU priority   {'raised' if data.get('raised') else 'unchanged'}\nBackground workers at reduced priority   {data['adjusted']}\nManaged queue slots reserved   {data['reserve']}\nBackground GPU jobs   {'on hold' if data['protect_gpu'] else 'normal'}\nBackground starts   {'on hold for RAM' if data['protect_ram'] else 'on hold for disk' if data.get('protect_disk') else 'normal'}"
             )
         else:
             self.auto_info.config(
@@ -547,7 +549,7 @@ class Dashboard:
             self.policy.observe(s)
             signal = live()
             caption = (
-                f"●   AUTO   /   {('GAME' if signal.get('game') == 'playing' else signal['activity']).upper()}   /   {signal['adjusted']} REDUCED"
+                f"●   AUTO   /   {description(signal).upper()}   /   {signal['adjusted']} REDUCED"
                 if signal
                 else "●   LOCAL   /   LIVE"
             )
@@ -632,8 +634,12 @@ class Dashboard:
 
 
 def dashboard():
-    resume()
-    start_saved()
-    root = tk.Tk()
-    Dashboard(root)
-    root.mainloop()
+    handle = mark(os.getpid())
+    try:
+        resume()
+        start_saved()
+        root = tk.Tk()
+        Dashboard(root)
+        root.mainloop()
+    finally:
+        unmark(handle)

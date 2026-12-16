@@ -22,8 +22,8 @@ class Reservations:
         now = self.clock()
         self.active = {k: v for k, v in self.active.items() if v[1] > now}
 
-    def request(self, threads, ram, vram, seconds):
-        need = Need(threads, ram, vram)
+    def request(self, threads, ram, vram, seconds, foreground=False):
+        need = Need(threads, ram, vram, foreground=foreground)
         if type(seconds) is not int or not 1 <= seconds <= 300:
             raise ValueError("Lease must last 1 to 300 seconds")
         with self.lock:
@@ -67,10 +67,14 @@ def serve():
 
     @app.tool()
     def request_resources(
-        threads: int, ram_mib: int, vram_mib: int = 0, seconds: int = 60
+        threads: int,
+        ram_mib: int,
+        vram_mib: int = 0,
+        seconds: int = 60,
+        foreground: bool = False,
     ) -> dict:
-        """Reserve resources within this server for up to five minutes. Never launches work."""
-        return book.request(threads, ram_mib, vram_mib, seconds)
+        """Reserve for up to five minutes. Only mark work prioritized by the user as foreground. Base capacity checks always apply."""
+        return book.request(threads, ram_mib, vram_mib, seconds, foreground)
 
     @app.tool()
     def release_resources(lease: str) -> bool:

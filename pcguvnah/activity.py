@@ -133,7 +133,12 @@ class Evidence:
                         now, f"CPU {before:.0f}% → {state['cpu']:.0f}% after 10s"
                     )
                 self.waiting.remove((start, before, kind))
-        flags = (limits["reserve"], limits["protect_gpu"], limits["protect_ram"])
+        flags = (
+            limits["reserve"],
+            limits["protect_gpu"],
+            limits["protect_ram"],
+            limits.get("protect_disk", False),
+        )
         if flags != self.prev_limits and (any(flags) or self.prev_limits is not None):
             parts = []
             if flags[0]:
@@ -142,6 +147,8 @@ class Evidence:
                 parts.append("GPU gate")
             if flags[2]:
                 parts.append("RAM gate")
+            if flags[3]:
+                parts.append("Disk delay")
             self.event(now, " · ".join(parts) or "Queue restrictions released")
         self.prev_limits = flags
         self.last = active

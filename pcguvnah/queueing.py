@@ -171,9 +171,12 @@ def run(
                             [j.need for j, _, _ in active.values()],
                             signal,
                         )
-                        if regulation and signal.get("game") in (
-                            "launching",
-                            "playing",
+                        if regulation and (
+                            signal.get("pinned")
+                            or signal.get(
+                                "game_focus",
+                                signal.get("game") in ("launching", "playing"),
+                            )
                         ):
                             # A game can last longer than the usual admission timeout.
                             last_progress = now

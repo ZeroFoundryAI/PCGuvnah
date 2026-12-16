@@ -9,7 +9,7 @@ import os
 from pathlib import Path
 
 from .activity import GAME
-from .signals import live
+from .signals import live, read
 from .priority import inventory
 
 
@@ -100,6 +100,30 @@ class FrameStats:
         self.worst = 0
         self.window = deque(maxlen=30)
 
+    @classmethod
+    def resume(cls, start, row):
+        """Continue this session after a disconnected reader. Never count a gap."""
+        stats = cls()
+        if not isinstance(row, dict) or row.get("start") != start:
+            return stats
+        if any(
+            type(row.get(k)) is not int or row[k] < 0
+            for k in ("windows", "over", "frames", "hitches")
+        ):
+            return stats
+        if any(
+            type(row.get(k)) not in (int, float) or not 0 <= row[k] < 1e10
+            for k in ("seconds", "worst")
+        ):
+            return stats
+        stats.ms = 1000 * row["seconds"]
+        stats.samples = row["windows"]
+        stats.frames = row["frames"]
+        stats.hitches = row["hitches"]
+        stats.worst = row["worst"]
+        stats.over = row["over"]
+        return stats
+
     def add(self, ms):
         if not ms:
             return None
@@ -136,7 +160,7 @@ def watch():
         return
     pid = clients[0]
     start = state["game_report"]["start"]
-    stats = FrameStats()
+    stats = FrameStats.resume(start, read("frames.json", {}))
     focused_ticks = 0
     psutil.Process().nice(psutil.BELOW_NORMAL_PRIORITY_CLASS)
     with tracking(pid) as sample:

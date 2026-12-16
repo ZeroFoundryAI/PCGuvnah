@@ -9,7 +9,7 @@ from time import monotonic
 
 import psutil
 
-# Never target browsers, editors, audio, conferencing, system or security programs.
+# Only these background worker types are eligible for a reduction.
 WORKERS = frozenset(
     {
         "ffmpeg.exe",
@@ -250,6 +250,7 @@ class PriorityLease:
 
     def __init__(self):
         self.changed = {}
+        self.raised = None
         self.owner = psutil.Process().username()
         self.session = session(os.getpid())
 
@@ -265,10 +266,65 @@ class PriorityLease:
         del self.changed[key]
         return True
 
-    def sync(self, targets):
+    def release_primary(self):
+        if self.raised is not None:
+            p = self.raised
+            try:
+                if p.is_running() and p.nice() == psutil.ABOVE_NORMAL_PRIORITY_CLASS:
+                    p.nice(psutil.NORMAL_PRIORITY_CLASS)
+            except psutil.NoSuchProcess:
+                pass
+            except (OSError, psutil.Error):
+                return False
+            self.raised = None
+        return True
+
+    def favor(self, key, pinned):
+        from .target import PROMOTABLE
+
+        if self.raised is not None:
+            old = self.raised
+            try:
+                if (
+                    key
+                    and old.pid == key[0]
+                    and old.create_time() == key[1]
+                    and old.is_running()
+                    and old.nice() == psutil.ABOVE_NORMAL_PRIORITY_CLASS
+                    and (pinned or focus()[0] == old.pid)
+                ):
+                    return True
+            except (psutil.Error, OSError):
+                pass
+            if not self.release_primary():
+                return False
+        if not key:
+            return False
+        pid, born = key
+        try:
+            proc = psutil.Process(pid)
+            if (
+                pid == os.getpid()
+                or protected(pid)
+                or proc.create_time() != born
+                or proc.name().lower() not in PROMOTABLE
+                or proc.username() != self.owner
+                or session(pid) != self.session
+                or proc.nice() != psutil.NORMAL_PRIORITY_CLASS
+                or not proc.is_running()
+                or (not pinned and focus()[0] != pid)
+            ):
+                return False
+            proc.nice(psutil.ABOVE_NORMAL_PRIORITY_CLASS)
+            self.raised = proc
+            return proc.nice() == psutil.ABOVE_NORMAL_PRIORITY_CLASS
+        except (psutil.Error, OSError):
+            return False
+
+    def sync(self, targets, primary=0):
         parents = {}
-        names = inventory(parents)
-        front, kind = focus(names)
+        names = inventory(parents) if targets else {}
+        front, kind = focus(names) if targets else (0, "unknown")
         selected = {tuple(item) for item in targets[:8]}
         for key in list(self.changed):
             if key not in selected:
@@ -280,6 +336,12 @@ class PriorityLease:
             while ancestor and ancestor not in lineage:
                 lineage.add(ancestor)
                 ancestor = parents.get(ancestor, 0)
+            if primary:
+                # Protect the selected task's parents and children as well as the live window.
+                ancestor = primary
+                while ancestor and ancestor not in lineage:
+                    lineage.add(ancestor)
+                    ancestor = parents.get(ancestor, 0)
             for pid, born in targets[:8]:
                 try:
                     p = psutil.Process(pid)
@@ -288,6 +350,7 @@ class PriorityLease:
                         or protected(pid)
                         or protected(parents.get(pid, 0))
                         or parents.get(pid, 0) == front
+                        or (primary and parents.get(pid, 0) == primary)
                         or p.create_time() != born
                         or p.name().lower() not in WORKERS
                         or p.username() != self.owner
@@ -336,19 +399,30 @@ def serve():
             ):
                 break
             if not size.value:
-                sleep(0.08)
+                sleep(0.025)
                 continue
             line = sys.stdin.readline()
             if not line:
                 break
-            lease.sync(json.loads(line))
-            print(json.dumps(list(lease.changed)), flush=True)
+            request = json.loads(line)
+            if isinstance(request, list):
+                lease.sync(request)
+                result = list(lease.changed)
+            else:
+                if not request["boost"] or (
+                    lease.raised and request["boost"][0] != lease.raised.pid
+                ):
+                    lease.release_primary()
+                lease.sync(request["lower"], request["primary"])
+                raised = lease.favor(request["boost"], request["pinned"])
+                result = dict(lower=list(lease.changed), raised=raised)
+            print(json.dumps(result), flush=True)
             deadline = monotonic() + 15
     finally:
         for _ in range(3):
             for key in list(lease.changed):
                 lease.restore(key)
-            if not lease.changed:
+            if lease.release_primary() and not lease.changed:
                 break
             sleep(0.25)
 

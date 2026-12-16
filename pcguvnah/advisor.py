@@ -23,6 +23,7 @@ REASONS = {
     "Foreground CPU reserve",
     "Foreground GPU pressure",
     "Foreground RAM pressure",
+    "Foreground disk pressure",
     "",
     "CPU slots reserved",
     "CPU busy",

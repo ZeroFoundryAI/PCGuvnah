@@ -39,13 +39,17 @@ python -m pcguvnah auto off
 
 ### Desktop widget
 
-Choose **Widget** in the dashboard or run **python -m pcguvnah widget**. Drag the panel, pin or unpin it, or expand **Details** for recent actions. Closing the widget leaves the controller running and saves the choice. Reopening the dashboard resumes the saved widget when Auto is enabled. A missing heartbeat shows as offline. The widget retries the saved controller mode while enabled.
+Choose **Widget** in the dashboard or run **python -m pcguvnah widget**. Drag the panel, toggle **On top**, or expand **Details** for recent actions, disk and network throughput and the advisor state. Closing the widget leaves the controller running and saves the choice. Reopening the dashboard resumes the saved widget when Auto is enabled. A missing heartbeat shows as offline. The widget retries the saved controller mode while enabled.
+
+**Choose task** selects a window owner or supported worker for the current session. The selector shows local executable names and process IDs so you can distinguish multiple workers. The choice follows one process until it exits, Auto stops or you click **Follow active**. A reused process ID does not inherit the choice. The panel distinguishes a selection from an actual CPU priority increase. **On top** only changes the panel’s position relative to other windows.
+
+From the terminal use `python -m pcguvnah focus 1234` with the running task's numeric process ID, or `python -m pcguvnah focus follow` to return to the active window.
 
 A queue reserve applies to new managed tasks. It does not assign exclusive cores to an application. The worker count shows acknowledged Windows priority changes. A worker can enter and leave the count repeatedly. Zero means no worker is currently reduced.
 
 ### GAME
 
-The controller looks for a Windows game client. This early version uses example executable names in activity.py and priority.py. A newly detected starter can cover up to 60 seconds of loading. Focus stays active through app switches and clears about ten seconds after the client disappears. Automatic Codex requests pause during this interval.
+The controller tracks a Windows game client. This early version uses example executable names in activity.py and priority.py. It applies the game policy while the game is in front or explicitly selected. Switching windows gives the new primary task control of the policy. A recognized game launcher can receive protection during startup. The capture session remains open across app switches and closes about ten seconds after the client disappears.
 
 - The managed queue leaves about one third of CPU slots available for background jobs, at least one. New managed background GPU jobs wait. Other managed background launches wait below 4 GiB available memory and resume at 4.5 GiB subject to the base policy. A live game hold suspends the admission timeout. Stop still works.
 - Two readings at 40% total CPU enable game protection. In addition to the usual workers at 3% CPU, an eligible worker can qualify after two samples at 1.5% or more and stay selected down to 0.75%. Normal identity, foreground, session and restoration checks still apply. No changes to the game, anti-cheat, driver settings, FPS limits, network or other apps' memory.
@@ -55,12 +59,14 @@ The controller looks for a Windows game client. This early version uses example 
 
 ### What changes on the PC
 
-- Every two seconds the controller checks foreground activity, time since last input, CPU demand, available RAM and eligible workers. It reads NVIDIA utilization, temperature and free VRAM about every six seconds, less often when idle. The foreground category is a heuristic. It cannot tell which document you are editing or whether you want a specific background job to take priority.
+- The controller checks for a window or selection change about every 100 ms between samples. It samples CPU demand, available RAM and workers about every 750 ms while active, every two seconds otherwise. NVIDIA readings refresh about every two seconds in a game, four during other active work and twelve while idle. These are target intervals. Busy systems can take longer.
+- One supported primary process can move from Normal to Above Normal when selected or under CPU pressure. Games, meetings and unknown applications never receive a direct increase. A selected task keeps the focus profile and reserves roughly half the CPU slots even when the user switches away. Only the selected process receives a possible increase. It does not change every process in a multi-process app.
+- **Details** shows combined read and write rates and total network send and receive rates. Two consecutive readings with at least 20 disk operations per second and at least 25 ms average service time hold new managed background starts. The next clear reading releases the disk hold. Network use is measured only. No bandwidth limits are imposed.
 - Two consecutive CPU samples at 65% or more trigger foreground protection. Creative, meeting, game, graphics or focus profiles use 50%. A single worker using at least 18% of the machine at 40% total CPU can also trigger protection. After three quiet samples, the CPU reserve clears. After two minutes without input, most categories release protection. Meetings, creative tools and recognized game launchers stay active while focused.
 - Up to eight busy same-user, same-session workers can move temporarily from normal to below-normal Windows CPU priority, even if launched outside PCGuvnah. Candidates include Python, Node, encoding, headless or background rendering, compilation, compression and model processes. The exact list is in [priority.py](pcguvnah/priority.py). Outside the game profile a candidate must use at least 3% of total CPU. The foreground process, direct children, ancestors and explicitly marked priority jobs are excluded. A background worker may still be important, especially for local servers. Stop regulation if you prefer throughput.
 - A separate helper rechecks identity and creation time, tracks changes in memory, and attempts restoration when a job leaves the target set, on stop, on controller disconnect or after 15 seconds without a heartbeat. It skips jobs whose priority no longer matches its change. Ending both processes forcibly can prevent restoration.
-- During contention, managed background jobs and MCP reservations see one fewer CPU slot under balanced or roughly half reserved under focus. At least one slot remains. Background GPU work waits above 85% utilization or below 768 MiB free while active. Thermal gating uses the existing 82/76 °C thresholds. Background launches pause below 2 GiB available RAM until 2.5 GiB returns. Foreground requests still face the base safety checks. These gates do not reclaim VRAM or impose hard caps on unrelated applications.
-- Auto + Codex reviews a stable activity or pressure change after four samples. The model can choose only **balanced** or **focus**. Policy thresholds, worker selection and restoration stay local. Late answers are dropped. Automatic reviews are limited to six attempts in a rolling 24 hours, at least 15 minutes apart. Monitoring continues between calls and during failures. Manual requests are separate. [See exactly what leaves the PC](PRIVACY.md).
+- At 40% CPU during active work the managed queue reserves at least one slot if possible. Sustained contention under focus reserves roughly half. At least one slot remains. Background GPU work waits at 85% utilization, at 65% for a selected task, or below 768 MiB free while active. Thermal gating uses the existing 82/76 °C thresholds. Background launches pause below 2 GiB available RAM until 2.5 GiB returns. Foreground requests still face the base capacity checks. These gates do not reclaim VRAM or impose hard caps on unrelated applications.
+- Auto + Codex checks for sustained CPU, memory, disk, GPU or thermal pressure. After six seconds plus four stable samples, the model can choose **balanced** or **focus**. A selected task or active game policy already locks focus, so automatic calls pause. Policy thresholds, worker selection and restoration stay local. Late answers are dropped when the task or pressure changes. Automatic reviews are limited to six attempts in a rolling 24 hours, at least 15 minutes apart. Monitoring continues between calls and during failures. Manual requests are separate. [See exactly what leaves the PC](PRIVACY.md).
 
 ## Try a queue
 
@@ -110,7 +116,7 @@ The adapter checks the sign-in type, pins the model, verifies the CLI model bann
 
 ### Other integrations
 
-- **MCP** – Install `python -m pip install "mcp>=1.26,<2"`. Configure your client to run `python -m pcguvnah mcp` in this directory over stdio. The tools are `capacity_snapshot`, `request_resources` and `release_resources`. A request takes threads, ram_mib, optional vram_mib and a 1–300 second lifetime. A successful request returns a lease to release. Only clients using the same server process share the reservation book. A lease is advisory. It cannot run commands. Separate CLI queues, the GUI and other MCP servers have independent reservation books. They honor the same live controller signal.
+- **MCP** – Install `python -m pip install "mcp>=1.26,<2"`. Configure your client to run `python -m pcguvnah mcp` in this directory over stdio. The tools are `capacity_snapshot`, `request_resources` and `release_resources`. A request takes threads, ram_mib, optional vram_mib and a 1–300 second lifetime. Set `foreground=true` only for work the user explicitly prioritized. This bypasses only the extra background holds. A successful request returns a lease to release. Only clients using the same server process share the reservation book. A lease is advisory. It cannot run commands. Separate CLI queues, the GUI and other MCP servers have independent reservation books. They honor the same live controller signal.
 - **Blender** – The optional CUDA comparison uses two factory-scene renders. See [benchmark instructions](BENCHMARK.md). To schedule an actual render, use a trusted foreground Blender command with a VRAM estimate in your own plan.
 
 ## Verify
@@ -120,6 +126,6 @@ python -m unittest discover -s tests -v
 python -m pcguvnah compare --pairs 8
 ```
 
-Install the optional MCP and Pillow packages to exercise their tests. See [privacy and publishing](PRIVACY.md). This preview does not run a system service, measure CPU temperatures or automatically change Docker, WSL, model storage, cache placement or running applications.
+Install the optional MCP and Pillow packages to exercise their tests. See [privacy and publishing](PRIVACY.md). This preview does not run a system service, measure CPU temperatures, change fan settings or manage Docker, WSL, model storage or cache placement.
 
 [GNU GPL version 3](LICENSE)

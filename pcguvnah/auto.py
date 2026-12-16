@@ -16,10 +16,11 @@ from .policy import capacity
 from .priority import CATEGORIES, Demand, focus, activity_names
 from .activity import Game, Evidence, GAME
 from .signals import home, read
+from .target import Selector, primary, Rates, PROMOTABLE, KNOWN
 from .telemetry import snapshot
 
 
-INTERVAL = 2
+INTERVAL = 0.75
 COOLDOWN = 15 * 60
 LIMIT = 6
 MODES = ("balanced", "focus")
@@ -56,9 +57,12 @@ def profile(kind, s, workers):
         gpu_pct=numeric(gpu["busy"]) if gpu else None,
         free_vram_mib=numeric(gpu["free"]) if gpu else None,
         gpu_celsius=numeric(gpu["temp"]) if gpu else None,
+        heat_limit=bool(gpu and gpu.get("thermal")),
+        disk_pressure=bool(s.get("disk_pressure")),
+        pinned=bool(s.get("pinned")),
     )
     return codex(
-        "Choose a Windows scheduling profile from this numeric snapshot and broad activity class. "
+        "Review unresolved resource pressure after local scheduling. Choose a Windows scheduling profile from this numeric snapshot and broad activity class. "
         "balanced leaves more throughput for queued tasks. focus reserves half the CPU slots "
         "for interactive work during sustained contention. Prefer focus for latency-sensitive work "
         "or credible contention, balanced otherwise. Give a short reason and next measurement. "
@@ -71,6 +75,21 @@ def budget(times, now):
     recent = [t for t in times if type(t) in (int, float) and t > now - 86400]
     allowed = len(recent) < LIMIT and (not recent or now - max(recent) >= COOLDOWN)
     return recent, allowed
+
+
+def unresolved(s, io):
+    gpu = s.get("gpu")
+    if gpu and gpu.get("thermal"):
+        return "GPU heat"
+    if s["free"] < 2048:
+        return "Low RAM"
+    if io.get("disk_pressure"):
+        return "Disk delay"
+    if gpu and (gpu["busy"] >= 95 or gpu["free"] < 768):
+        return "GPU load"
+    if s["cpu"] >= 85:
+        return "CPU load"
+    return ""
 
 
 class Advisor:
@@ -86,17 +105,18 @@ class Advisor:
         self.mode = "balanced"
         self.status = "local"
         self.generation = 0
-        self.cache = {}
 
-    def step(self, enabled, kind, s, workers, pressure):
-        key = (kind, pressure) if enabled and kind not in ("idle", "unknown") else None
+    def step(self, enabled, kind, s, workers, pressure, context=None):
+        key = (
+            (kind, pressure, context)
+            if enabled and kind not in ("idle", "unknown")
+            else None
+        )
         if key != self.key:
             self.key = key
             self.stable = 0
             self.generation += 1
-            if not enabled:
-                self.cache.clear()
-            self.mode = self.cache.get(kind, "balanced") if enabled else "balanced"
+            self.mode = "balanced"
             self.reviewed = None
         self.stable += 1
         try:
@@ -105,8 +125,6 @@ class Advisor:
             if token == self.generation:
                 self.reviewed = key
                 self.mode = result if result in MODES else "balanced"
-                if result in MODES:
-                    self.cache[kind] = result
                 self.status = "applied" if result in MODES else "unavailable"
         except Empty:
             pass
@@ -224,19 +242,32 @@ def spawn(module, *, pipe=False):
 class Guard:
     def __init__(self):
         self.child = None
+        self.raised = False
+        self.last_used = 0
 
-    def update(self, targets):
+    def update(self, targets, primary=0, boost=None, pinned=False):
+        self.raised = False
         if self.child and self.child.poll() is not None:
             self.close()
+        if targets or boost:
+            self.last_used = time.monotonic()
         if not self.child:
-            if not targets:
+            if not targets and not boost:
                 return []
             self.child = spawn("pcguvnah.priority", pipe=True)
         try:
-            self.child.stdin.write(json.dumps(targets) + "\n")
+            request = dict(lower=targets, primary=primary, boost=boost, pinned=pinned)
+            self.child.stdin.write(json.dumps(request) + "\n")
             self.child.stdin.flush()
-            n = json.loads(self.child.stdout.readline())
-            if not n and not targets:
+            response = json.loads(self.child.stdout.readline())
+            self.raised = response["raised"]
+            n = response["lower"]
+            if (
+                not n
+                and not targets
+                and not boost
+                and time.monotonic() - self.last_used > 8
+            ):
                 self.close()
             return n
         except (ValueError, OSError):
@@ -257,6 +288,7 @@ class Guard:
 
 def observe():
     import msvcrt
+    from .priority import user, mark, unmark
 
     root = home()
     root.mkdir(parents=True, exist_ok=True)
@@ -267,6 +299,9 @@ def observe():
         except OSError:
             return
         guard = Guard()
+        selector = Selector()
+        protection = mark(os.getpid())
+        rates = Rates()
         try:
             advice = Advisor()
             engine = Regulator(capacity())
@@ -276,48 +311,123 @@ def observe():
             previous = None
             tracking = None
             attempted = None
+            failures = 0
+            retry_at = 0
+            reader_started = 0
             gpu = None
             next_gpu = 0
+            previous_target = None
+            previous_boost = False
+            escalation = None
+            problem_at = 0
             psutil.cpu_percent(None)
             while (mode := preference()) in ("local", "codex"):
                 started = time.monotonic()
+                hwnd = user.GetForegroundWindow()
                 names = activity_names()
                 front, kind = focus(names)
                 clients = [p for p, n in names.items() if n == GAME]
                 phase = game.detect(names.values(), started)
-                gaming = phase != "off"
-                if gaming:
-                    kind = "games"
-                load = demand.sample(front, names, gaming)
+                selected = selector.selected()
+                pid, kind, gaming = primary(front, kind, names, selected, phase)
+                active = kind not in ("idle", "unknown")
+                identity = (pid, bool(selected), gaming)
+                switched = identity != previous_target
+                if switched:
+                    engine.contenders.clear()
+                    engine.selected.clear()
+                    engine.protect = False
+                    engine.streak = engine.quiet = 0
+                previous_target = identity
+                load = demand.sample(front, names, gaming or bool(selected))
+                if selected:
+                    load = [(pct, k) for pct, k in load if k != selected]
                 check = started >= next_gpu
                 s = snapshot(check)
                 if check:
                     gpu = s["gpu"]
-                    next_gpu = started + (18 if kind == "idle" else 6)
+                    next_gpu = started + (12 if not active else 2 if gaming else 4)
                 s["gpu"] = gpu
                 if kind == "interactive" and gpu and gpu["busy"] >= 80:
                     kind = "graphics"
-                pressure = (
-                    s["cpu"] >= 65
-                    or s["free"] < 2048
-                    or bool(gpu and (gpu["busy"] >= 85 or gpu["temp"] >= 82))
+                io = rates.sample(started)
+                pressure = unresolved(s, io)
+                problem = (identity, pressure) if active and pressure else None
+                if problem != escalation:
+                    escalation = problem
+                    problem_at = started
+                # Scheduling never waits for Codex. Escalate sustained exceptions only.
+                enabled = bool(
+                    mode == "codex"
+                    and problem
+                    and started - problem_at >= 6
+                    and not (gaming or selected)
                 )
                 choice = advice.step(
-                    mode == "codex" and not gaming, kind, s, len(load), pressure
+                    enabled,
+                    kind,
+                    dict(s, **io, pinned=bool(selected)),
+                    len(load),
+                    pressure,
+                    identity,
                 )
-                if gaming:
+                if mode == "codex" and (gaming or selected):
+                    advice.status = "focus locked"
+                elif mode == "codex" and problem and not enabled:
+                    advice.status = "watching"
+                if gaming or selected:
                     choice = "focus"
-                    advice.status = "paused for game"
                 limits, targets = engine.step(kind, s, load, choice, gaming)
-                keys = guard.update(targets)
+                if active and (selected or s["cpu"] >= 40):
+                    limits["reserve"] = max(
+                        limits["reserve"],
+                        min(
+                            engine.slots - 1,
+                            max(1, engine.slots // 2) if selected else 1,
+                        ),
+                    )
+                limits["protect_disk"] = bool(active and io.get("disk_pressure"))
+                if enabled and advice.status == "applied" and advice.mode == "focus":
+                    limits["reserve"] = max(limits["reserve"], engine.slots // 2)
+                if selected and gpu and gpu["busy"] >= 65:
+                    limits["protect_gpu"] = True
+                name = names.get(pid, "")
+                boost = None
+                if (
+                    active
+                    and name in PROMOTABLE
+                    and (selected or limits["protect_cpu"] or s["cpu"] >= 65)
+                ):
+                    try:
+                        boost = selected or (pid, psutil.Process(pid).create_time())
+                    except (psutil.Error, OSError):
+                        pass
+                keys = guard.update(targets, pid, boost, bool(selected))
+                if switched or previous_boost != guard.raised:
+                    if previous_boost and not guard.raised:
+                        proof.event(time.time(), "Primary priority boost ended")
+                    if guard.raised:
+                        proof.event(time.time(), "Primary CPU priority raised")
+                    if switched and selected:
+                        proof.event(time.time(), "Task selected")
+                previous_boost = guard.raised
                 adjusted = len(keys)
-                ended = proof.game_on and not gaming
+                ended = proof.game_on and phase == "off"
                 extra = proof.record(time.time(), kind, phase, s, keys, names, limits)
                 extra["in_game"] = names.get(front) == GAME or (not front and gaming)
-                extra["slots"] = engine.slots
-                if not gaming:
+                extra.update(
+                    slots=engine.slots,
+                    can_select=True,
+                    pinned=bool(selected),
+                    raised=guard.raised,
+                    game_focus=gaming,
+                    target=name.removesuffix(".exe") if name in KNOWN else "",
+                    pressure=pressure,
+                    io=io,
+                )
+                if phase == "off":
                     attempted = None
-                if proof.game and gaming:
+                if proof.game and phase != "off":
                     frames = read("frames.json", {})
                     if (
                         isinstance(frames, dict)
@@ -349,18 +459,38 @@ def observe():
                     "live.json",
                     dict(running=True, time=time.time(), **current, **extra),
                 )
+                if tracking is not None and tracking.poll() is not None:
+                    tracking = None
+                    if attempted in clients:
+                        row = read("frames.json", {})
+                        recovered = (
+                            isinstance(row, dict)
+                            and row.get("start") == proof.game["start"]
+                            and type(row.get("at")) in (int, float)
+                            and row["at"] >= reader_started
+                        )
+                        failures = 0 if recovered else failures + 1
+                        retry_at = started + (2 if recovered else 10 * failures)
+                if len(clients) == 1 and tracking is None:
+                    if attempted != clients[0]:
+                        attempted = clients[0]
+                        failures = retry_at = 0
                 if (
                     len(clients) == 1
-                    and attempted != clients[0]
-                    and (tracking is None or tracking.poll() is not None)
+                    and tracking is None
+                    and failures < 3
+                    and started >= retry_at
                 ):
-                    attempted = clients[0]
+                    reader_started = time.time()
                     try:
                         tracking = spawn("pcguvnah.frames")
                     except OSError:
-                        pass
-                time.sleep(max(0.05, INTERVAL - (time.monotonic() - started)))
+                        failures += 1
+                        retry_at = started + 10 * failures
+                selector.wait(started, hwnd, INTERVAL if active else 2)
         finally:
+            unmark(protection)
+            selector.view.close()
             guard.close()
             store("live.json", {"running": False})
 

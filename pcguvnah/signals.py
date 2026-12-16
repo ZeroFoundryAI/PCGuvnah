@@ -36,6 +36,8 @@ def extra_hold(slots, need, active, signal):
         return "Foreground GPU pressure"
     if signal.get("protect_ram"):
         return "Foreground RAM pressure"
+    if signal.get("protect_disk"):
+        return "Foreground disk pressure"
     n = signal.get("reserve", 0)
     if (
         type(n) is int
