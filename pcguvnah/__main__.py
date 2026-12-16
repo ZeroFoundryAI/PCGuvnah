@@ -9,6 +9,12 @@ def main():
         description="PCGuvnah • local workstation controller"
     )
     commands = parser.add_subparsers(dest="command")
+    auto = commands.add_parser(
+        "auto", help="Manage automatic regulation for this Windows user session"
+    )
+    auto.add_argument(
+        "mode", choices=("codex", "local", "off", "status"), nargs="?", default="status"
+    )
     bench = commands.add_parser("compare", help="Run paired vector search batches")
     bench.add_argument("--pairs", type=int, default=8)
     plan = commands.add_parser(
@@ -34,7 +40,22 @@ def main():
     ask.add_argument("--ram", type=int, default=1024, help="RAM in MiB")
     ask.add_argument("--vram", type=int, default=0, help="VRAM in MiB")
     args = parser.parse_args()
-    if args.command == "compare":
+    if args.command == "auto":
+        from .auto import configure, preference
+        from .signals import live
+
+        if args.mode != "status":
+            import time
+            configure(args.mode)
+            for _ in range(80):
+                signal=live()
+                if (args.mode=="off" and not signal) or signal.get("mode")==args.mode:
+                    break
+                time.sleep(.1)
+            else:
+                raise RuntimeError("Controller did not acknowledge the mode change. Check auto status.")
+        print(json.dumps(dict(preference=preference(), controller=live())))
+    elif args.command == "compare":
         from .benchmark import compare
 
         print(

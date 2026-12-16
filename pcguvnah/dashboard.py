@@ -9,6 +9,8 @@ import tkinter as tk
 from tkinter import filedialog
 
 from .advisor import MODEL, advise
+from .auto import configure, preference, resume
+from .signals import live, extra_hold
 from .benchmark import compare
 from .folders import audit
 from .policy import Need, Policy
@@ -106,6 +108,7 @@ class Dashboard:
                 ("Job planner", self.planner),
                 ("Run queue", self.queue_page),
                 ("Compare runs", self.benchmark),
+                ("Auto", self.automatic),
             ]
         ):
             b = action(nav, title, lambda index=i: self.show(index))
@@ -117,6 +120,73 @@ class Dashboard:
         self.show(0)
         self.poll()
         self.sample()
+
+    def automatic(self, page):
+        box = panel(page, padx=20, pady=18)
+        box.pack(fill="both", expand=True)
+        label(box, "Automatic regulation", 16, FG, True).pack(anchor="w")
+        label(
+            box,
+            "Protect the active app during contention. PCGuvnah can temporarily lower the CPU priority of busy background workers and hold new managed jobs. It runs after this window closes and resumes when you reopen the app.",
+            10,
+            SOFT,
+            wraplength=760,
+        ).pack(anchor="w", pady=8)
+        row = panel(box)
+        row.pack(fill="x", pady=8)
+        for title, mode in (
+            ("Auto + Codex", "codex"),
+            ("Local only", "local"),
+            ("Stop and restore", "off"),
+        ):
+            action(
+                row, title, lambda value=mode: self.set_mode(value), mode == "codex"
+            ).pack(side="left", padx=(0, 10))
+        label(
+            box,
+            "Auto + Codex sends a broad activity category and aggregate load to OpenAI after a stable activity or pressure change. At most 6 automatic requests per 24 hours, at least 15 minutes apart. Uses your ChatGPT sign-in.",
+            10,
+            SOFT,
+            wraplength=765,
+        ).pack(anchor="w", pady=8)
+        self.auto_info = label(
+            box, "Reading controller…", 11, MINT, True, wraplength=760
+        )
+        self.auto_info.pack(anchor="w", pady=10)
+        self.limits = label(box, "", 11, FG, wraplength=760)
+        self.limits.pack(anchor="w", pady=4)
+        self.auto_refresh()
+
+    def set_mode(self, mode):
+        try:
+            configure(mode)
+            self.auto_info.config(text="Updating controller…")
+        except (OSError, RuntimeError):
+            self.auto_info.config(
+                text="Unable to change mode. Check local permissions."
+            )
+
+    def auto_refresh(self):
+        data = live()
+        mode = preference()
+        if data:
+            state = (
+                "Stopping…"
+                if mode == "off"
+                else f"Auto · {data['activity']}   /   {data['profile']}   /   Codex {data['ai']}   /   {data['requests']} of 6 calls"
+            )
+            self.auto_info.config(text=state)
+            self.limits.config(
+                text=f"Background workers at reduced priority   {data['adjusted']}\nCPU slots reserved   {data['reserve']}\nBackground GPU jobs   {'waiting' if data['protect_gpu'] else 'normal'}\nBackground RAM requests   {'waiting' if data['protect_ram'] else 'normal'}"
+            )
+        else:
+            self.auto_info.config(
+                text="Off"
+                if mode == "off"
+                else "Waiting for controller. Select a mode to retry."
+            )
+            self.limits.config(text="")
+        self.root.after(1500, self.auto_refresh)
 
     def show(self, index):
         for n, (b, p) in enumerate(zip(self.buttons, self.pages)):
@@ -430,7 +500,9 @@ class Dashboard:
         if not self.state:
             self.decision.config(text="Waiting for sample", fg=SOFT)
             return
-        hold = self.policy.hold(self.state, need)
+        hold = self.policy.hold(self.state, need) or extra_hold(
+            self.policy.slots, need, [], live()
+        )
         self.decision.config(
             text="Wait   /   " + hold if hold else "Fits current budget",
             fg=GOLD if hold else MINT,
@@ -462,7 +534,13 @@ class Dashboard:
         if self.state:
             self.sample_time = strftime("%H:%M:%S")
             self.policy.observe(s)
-            self.status.config(text="●   LOCAL   /   LIVE", fg=MINT)
+            signal = live()
+            caption = (
+                f"●   AUTO   /   {signal['activity'].upper()}   /   {signal['adjusted']} REDUCED"
+                if signal
+                else "●   LOCAL   /   LIVE"
+            )
+            self.status.config(text=caption, fg=MINT)
             g = s["gpu"]
             data = [
                 (s["cpu"], f"{self.policy.slots} physical slots"),
@@ -538,6 +616,7 @@ class Dashboard:
 
 
 def dashboard():
+    resume()
     root = tk.Tk()
     Dashboard(root)
     root.mainloop()

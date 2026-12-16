@@ -70,7 +70,9 @@ class PolicyTests(unittest.TestCase):
 
     def test_leases_release_expire(self):
         clock = [0]
-        book = Reservations(self.p, lambda gpu: self.s, lambda: clock[0])
+        book = Reservations(
+            self.p, lambda gpu: self.s, lambda: clock[0], signal=lambda: {}
+        )
         first = book.request(4, 256, 0, 5)
         self.assertFalse(book.request(1, 256, 0, 5)["granted"])
         self.assertTrue(book.release(first["lease"]))

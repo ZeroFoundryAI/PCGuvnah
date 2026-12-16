@@ -12,6 +12,8 @@ import psutil
 
 from .policy import Need, Policy
 from .telemetry import snapshot
+from .signals import extra_hold, live
+from .priority import mark, unmark
 
 
 @dataclass(frozen=True)
@@ -72,17 +74,22 @@ def memory_mib(process):
 
 
 def worker_memory(proc, job):
-    private,rss=memory_mib(proc)
+    private, rss = memory_mib(proc)
     # Windows virtual environments can put a small launcher above the worker.
-    if (proc and os.name=="nt" and sys.prefix!=sys.base_prefix and job.argv[0]==sys.executable):
+    if (
+        proc
+        and os.name == "nt"
+        and sys.prefix != sys.base_prefix
+        and job.argv[0] == sys.executable
+    ):
         try:
             for child in proc.children():
-                p,r=memory_mib(child)
-                private+=p
-                rss+=r
-        except (psutil.Error,OSError):
+                p, r = memory_mib(child)
+                private += p
+                rss += r
+        except (psutil.Error, OSError):
             pass
-    return private,rss
+    return private, rss
 
 
 def run(
@@ -105,6 +112,7 @@ def run(
         if any(j.need.threads > policy.slots for j in jobs):
             raise ValueError("Requested threads exceed the CPU budget")
     active, completed, outputs, peaks = {}, {}, {}, {}
+    markers = {}
     peak = working_set = 0
     start = last_progress = time.perf_counter()
     next_sample = start
@@ -115,7 +123,7 @@ def run(
         try:
             total = resident = 0
             for i, (job, child, proc) in list(active.items()):
-                mem, rss = worker_memory(proc,job)
+                mem, rss = worker_memory(proc, job)
                 total += mem
                 resident += rss
                 peaks[i] = max(peaks.get(i, 0), mem)
@@ -123,6 +131,7 @@ def run(
                     continue
                 completed[i] = time.perf_counter() - start
                 del active[i]
+                unmark(markers.pop(i, None))
                 if benchmark and child.stdout is not None:
                     with child.stdout:
                         outputs[i] = child.stdout.read().strip()
@@ -145,6 +154,7 @@ def run(
             if pending and now >= next_sample:
                 state = snapshot(any(j.need.vram for _, j in pending))
                 policy.observe(state)
+                signal = {} if benchmark else live()
                 next_sample = time.perf_counter() + 0.5
                 for i, job in pending.copy():
                     reason = (
@@ -154,6 +164,13 @@ def run(
                             state, job.need, [j.need for j, _, _ in active.values()]
                         )
                     )
+                    if not reason and signal:
+                        reason = extra_hold(
+                            policy.slots,
+                            job.need,
+                            [j.need for j, _, _ in active.values()],
+                            signal,
+                        )
                     if reason:
                         if reason != previous:
                             event("hold", i, reason)
@@ -163,6 +180,8 @@ def run(
                         stopped = "Stopped"
                         break
                     child = launch(job, not unmanaged, benchmark)
+                    if benchmark or job.need.foreground:
+                        markers[i] = mark(child.pid)
                     pending.remove((i, job))
                     try:
                         proc = psutil.Process(child.pid)

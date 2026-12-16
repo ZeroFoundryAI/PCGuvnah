@@ -6,6 +6,14 @@ The dashboard displays process names, memory, CPU and drive information. The fol
 
 The app has no analytics or automatic publishing. Local plan execution writes action codes, job numbers, hold reasons, exit status and duration under the PCGuvnah folder in local application data. The action file rotates at the start of a run after crossing 1 MiB. Learning optionally saves numeric memory peaks by broad job category in history.json. Close the app before removing that history to reset estimates. Your own jobs can write output or contact external services. Keep their console output private.
 
+## Session controller
+
+Automatic regulation is off on a fresh install. Local only performs no model calls. When enabled, the controller uses foreground process identity, ownership and session checks, time since last input, process CPU time and priority. It never reads window titles, documents, keystrokes, browser addresses or command lines for activity detection. Matching uses executable names, not a verified publisher identity. Process IDs and creation times used for restoration are transient. No process list is stored in the controller files.
+
+The current broad activity label, heartbeat, pressure flags and counts are in live.json under local application data. The selected mode is in regulation.json. The last 32 policy states are kept in transitions.json without application names or timestamps. Automatic request times are stored separately in codex-budget.json for local rate limiting. Stop the controller before removing local state. No runtime files belong in the repository.
+
+**Auto + Codex** permits periodic requests while the controller runs, including after the dashboard closes. The fixed prompt contains an activity class such as browser, creative or development, CPU percentage, available memory, a busy-worker count and aggregate GPU usage, temperature and available VRAM if present. It includes no executable names, process identifiers or timestamps. Only a validated profile label can influence the controller. A change to Local only or Stop and restore disables new automatic requests. Opening an existing installation resumes its saved mode.
+
 ## Optional Codex requests
 
 Choosing **Ask Codex** or running `advise` sends a request to OpenAI via your locally authenticated Codex CLI. The app supplies a fixed instruction, CPU use and slot count, available and total RAM, GPU utilization, temperature and free and total VRAM if available, RAM and VRAM reserves, the requested thread and memory amounts, and the local verdict with its reason. It excludes process names, folder and drive data, job arguments, account identifiers, hardware serials, logs and chat history.

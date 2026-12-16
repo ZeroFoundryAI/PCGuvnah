@@ -6,10 +6,12 @@ import time
 
 from .policy import Need, Policy
 from .telemetry import snapshot
+from .signals import extra_hold, live
 
 
 class Reservations:
-    def __init__(self, policy=None, read=None, clock=time.monotonic):
+    def __init__(self, policy=None, read=None, clock=time.monotonic, signal=live):
+        self.signal = signal
         self.lock = threading.Lock()
         self.active = {}
         self.clock = clock
@@ -30,6 +32,12 @@ class Reservations:
             self.policy.observe(state)
             reason = self.policy.hold(
                 state, need, [entry[0] for entry in self.active.values()]
+            )
+            reason = reason or extra_hold(
+                self.policy.slots,
+                need,
+                [entry[0] for entry in self.active.values()],
+                self.signal(),
             )
             if reason:
                 return {"granted": False, "reason": reason}

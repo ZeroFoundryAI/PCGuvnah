@@ -1,6 +1,6 @@
 # PCGuvnah
 
-A Windows desktop app from Zero Foundry that queues local jobs when CPU, RAM or GPU capacity runs low. It runs under your account. No background installation, admin access, cloud account or AI model is required.
+PCGuvnah protects the active Windows app when background work competes for resources. It also schedules opt-in jobs against live CPU, memory and GPU budgets. It runs under your account. No background installation, admin access, cloud account or AI model is required.
 
 **Measured on one workstation.** Six concurrent vector searches finished in 1.17 seconds with the scheduler and 3.16 seconds with default settings in the repeat test. Giving a Blender render exclusive GPU access cut peak additional VRAM by half, but the two renders together took longer. [See both experiments, all timed pairs and the limitations](BENCHMARK.md).
 
@@ -18,10 +18,33 @@ Launch.cmd prefers the project environment and falls back to Python on PATH. For
 
 | Dashboard | What you can do |
 |---|---|
+| Auto | Start automatic regulation with Codex or in local-only mode. Check live reservations and the number of workers at reduced priority. Stop and restore at any time. |
 | Workstation | Inspect CPU, RAM, GPU, VRAM, GPU temperature, disk activity, volume space and top processes. Sort by CPU or RAM. Count single-JSON folders without opening file contents. |
 | Job planner | Estimate whether one job fits right now. Ask Codex to explain a single snapshot and suggest a measurable next step. |
 | Run queue | Open a trusted plan, review every command, then run or stop the queue. |
 | Compare runs | Compare the same six searches under both policies. Expect high CPU use for four pairs plus warm-up. |
+
+## Automatic regulation
+
+Choose **Auto → Auto + Codex** once, or **Local only** to run the controller offline. A new installation defaults to off. The controller runs in the current Windows user session after the dashboard closes. Reopening the dashboard resumes the last enabled mode if needed. There is no startup shortcut or Windows service. **Stop and restore** disables monitoring and returns changed priorities to normal. An in-flight Codex request may finish.
+
+The same controls are available in PowerShell. Run one command at a time.
+
+```powershell
+python -m pcguvnah auto status
+python -m pcguvnah auto codex
+python -m pcguvnah auto local
+python -m pcguvnah auto off
+```
+
+### What changes on the PC
+
+- Every two seconds the controller checks foreground activity, time since last input, CPU demand, available RAM and eligible workers. It reads NVIDIA utilization, temperature and free VRAM about every six seconds, less often when idle. The foreground category is a heuristic. It cannot tell which document you are editing or whether you want a specific background job to take priority.
+- Two consecutive CPU samples at 65% or more trigger foreground protection. Creative, meeting, game, graphics or focus profiles use 50%. A single worker using at least 18% of the machine at 40% total CPU can also trigger protection. After three quiet samples, the CPU reserve clears. After two minutes without input, most categories release protection. Meetings, creative tools and recognized game launchers stay active while focused.
+- Up to eight busy same-user, same-session workers can move temporarily from normal to below-normal Windows CPU priority, even if launched outside PCGuvnah. Candidates include Python, Node, encoding, headless or background rendering, compilation, compression and model processes. The exact list is in [priority.py](pcguvnah/priority.py). A candidate must use at least 3% of total CPU. The foreground process, direct children, ancestors and explicitly marked priority jobs are excluded. A background worker may still be important, especially for local servers. Stop regulation if you prefer throughput.
+- A separate helper rechecks identity and creation time, tracks changes in memory, and attempts restoration when a job leaves the target set, on stop, on controller disconnect or after 15 seconds without a heartbeat. It skips jobs whose priority no longer matches its change. Ending both processes forcibly can prevent restoration.
+- During contention, managed background jobs and MCP reservations see one fewer CPU slot under balanced or roughly half reserved under focus. At least one slot remains. Background GPU work waits above 85% utilization or below 768 MiB free while active. Thermal gating uses the existing 82/76 °C thresholds. Background launches pause below 2 GiB available RAM until 2.5 GiB returns. Foreground requests still face the base safety checks. These gates do not reclaim VRAM or impose hard caps on unrelated applications.
+- Auto + Codex reviews a stable activity or pressure change after four samples. The model can choose only **balanced** or **focus**. Policy thresholds, worker selection and restoration stay local. Late answers are dropped. Automatic reviews are limited to six attempts in a rolling 24 hours, at least 15 minutes apart. Monitoring continues between calls and during failures. Manual requests are separate. [See exactly what leaves the PC](PRIVACY.md).
 
 ## Try a queue
 
@@ -51,7 +74,7 @@ The scheduler starts foreground jobs first when they fit. Smaller jobs can pass 
 
 Interactive mode holds new jobs at 90% CPU load or below a projected 2 GiB RAM reserve. CLI `--mode batch` uses 97% and 1 GiB. A GPU request also needs 512 MiB of headroom and GPU utilization below the mode threshold. The GPU gate closes at 82 °C and reopens below 76 °C. These are scheduling choices, not hardware safety ratings. The first NVIDIA GPU reported by nvidia-smi is monitored. Missing GPU data holds GPU requests. This version does not bind processes to devices.
 
-The queue subtracts active estimates from available memory, conservatively counting some memory already in use twice. After 45 seconds without progress and with no jobs running, the queue stops. A failed job stops further launches. Stop queue or Ctrl+C prevents new launches. Already launched jobs can finish. PCGuvnah never retunes unrelated processes, changes drivers, modifies power plans or deletes job outputs. Its scheduling changes expire with the child processes. A job's own side effects cannot be undone by the scheduler.
+The queue subtracts active estimates from available memory, conservatively counting some memory already in use twice. After 45 seconds without progress and with no jobs running, the queue stops. A failed job stops further launches. Stop queue or Ctrl+C prevents new launches. Already launched jobs can finish. Queue settings expire with child processes. Automatic regulation is separate and can temporarily adjust eligible background workers. Neither feature changes drivers, modifies power plans or deletes job outputs. A job's own side effects cannot be undone by the scheduler.
 
 With `--learn`, after three observations for a category the next CLI plan reserves at least 120% of the largest of the last eight sampled private memory peaks. The user estimate is always a floor. This simple estimator skips the other category. Omit the flag to ignore learned values. Samples may miss short peaks or memory used by separate services.
 
@@ -67,11 +90,11 @@ python -m pcguvnah advise --threads 2 --ram 1024 --vram 4096
 
 Install the [Codex CLI](https://developers.openai.com/codex/cli/) on PATH and sign in with ChatGPT using `codex login`. Check with `codex login status`. Requires internet access, ChatGPT access to `gpt-6.3-astra` and available Codex usage. No API key is needed. Each request starts a separate [non-interactive Codex session](https://developers.openai.com/codex/noninteractive/) in a temporary folder. It does not join a chat or run continuously.
 
-The adapter checks the sign-in type, pins the model, verifies the CLI model banner and requires a structured reply matching the local decision. If unavailable or incompatible, the scheduler still works. There is no fallback provider. Only the **Ask Codex** button and the **advise** command request model inference. See [privacy](PRIVACY.md) before use.
+The adapter checks the sign-in type, pins the model, verifies the CLI model banner and requires a structured reply matching the local decision. If unavailable or incompatible, the scheduler still works. There is no fallback provider. These manual explanations remain available alongside automatic profile selection. See [privacy](PRIVACY.md) before use.
 
 ### Other integrations
 
-- **MCP** – Install `python -m pip install "mcp>=1.26,<2"`. Configure your client to run `python -m pcguvnah mcp` in this directory over stdio. The tools are `capacity_snapshot`, `request_resources` and `release_resources`. A request takes threads, ram_mib, optional vram_mib and a 1–300 second lifetime. A successful request returns a lease to release. Only clients using the same server process share the reservation book. A lease is advisory. It cannot run commands. Separate CLI queues, the GUI and other MCP servers have independent budgets.
+- **MCP** – Install `python -m pip install "mcp>=1.26,<2"`. Configure your client to run `python -m pcguvnah mcp` in this directory over stdio. The tools are `capacity_snapshot`, `request_resources` and `release_resources`. A request takes threads, ram_mib, optional vram_mib and a 1–300 second lifetime. A successful request returns a lease to release. Only clients using the same server process share the reservation book. A lease is advisory. It cannot run commands. Separate CLI queues, the GUI and other MCP servers have independent reservation books. They honor the same live controller signal.
 - **Blender** – The optional CUDA comparison uses two factory-scene renders. See [benchmark instructions](BENCHMARK.md). To schedule an actual render, use a trusted foreground Blender command with a VRAM estimate in your own plan.
 
 ## Verify

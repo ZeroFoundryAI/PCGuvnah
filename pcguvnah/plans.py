@@ -11,6 +11,7 @@ from pathlib import Path
 from .policy import Need, Policy
 from .queueing import Job, run
 from .telemetry import snapshot
+from .signals import extra_hold, live
 
 
 def local_dir():
@@ -81,7 +82,14 @@ def execute(path, apply=False, mode="interactive", learn=False, root=None):
     now = snapshot(any(j.need.vram for j in jobs))
     policy.observe(now)
     for i, j in enumerate(jobs):
-        print(i, j.category, j.need, policy.hold(now, j.need) or "fits individually")
+        print(
+            i,
+            j.category,
+            j.need,
+            policy.hold(now, j.need)
+            or extra_hold(policy.slots, j.need, [], live())
+            or "fits individually",
+        )
     if not apply:
         print("Preview only. Review every argument before using --apply.")
         return

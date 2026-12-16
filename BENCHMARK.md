@@ -77,3 +77,18 @@ The VRAM figure is the largest observed drop in device-wide free VRAM from each 
 | 2 | 4.7134 → 7.4458 | 4.6726 → 3.7283 | 763.7852 → 382.918 | 1249 → 624 |
 | 3 | 4.5036 → 7.613 | 4.5036 → 3.8559 | 744.7656 → 381.5742 | 1254 → 624 |
 | 4 | 4.5115 → 7.3826 | 4.5115 → 3.6261 | 745.0547 → 382.9648 | 1249 → 624 |
+
+## Automatic foreground protection under CPU contention
+
+The protected CPU task took **582.6 ms with regulation off and 445.7 ms with local regulation on**, a 23.5% lower median across 12 observations per condition. This measures completion time for a protected compute task under sustained pressure. It does not measure GUI input latency, application launch speed, total throughput or an incremental benefit from AI. Background work can take longer.
+
+Two independently launched, normal-priority Python workers each ran seven threads continuously hashing generated 1 MiB buffers. A separate protected normal-priority Python process computed 100 SHA-256 hashes of a fixed 1 MiB buffer per observation. The hash result was checked for consistency. Each block recorded three observations after both workers reached the expected Windows priority, with a further 400 ms settling period. Each observation was checked against both worker priorities and the protected process priority. The two workers stayed alive between blocks. This test excludes time to detect contention. Normal priority was restored between modes. The local controller chose below-normal priority automatically under load.
+
+| Pair | First condition | Off (ms) | Local auto (ms) |
+|---|---|---|---|
+| 1 | Off | 662.1, 558.2, 471.1 | 448.4, 423.6, 444.1 |
+| 2 | Local auto | 568.6, 562.9, 575.5 | 450.0, 437.8, 441.8 |
+| 3 | Off | 595.9, 573.3, 589.7 | 450.6, 424.6, 453.0 |
+| 4 | Local auto | 599.0, 607.7, 604.2 | 451.0, 447.2, 428.3 |
+
+The median was lower in all four paired blocks. A longer pilot with ten threads per worker and 400 hashes per observation reached the workload time limit before the last block completed. Its timings are excluded. Separately, an automatic Codex request successfully selected the balanced profile. The foreground experiment above did not use model calls.

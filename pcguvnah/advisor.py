@@ -1,4 +1,4 @@
-"""On-demand Codex interpretation. The controller never consumes model text."""
+"""Only bounded profile labels can affect policy. Model prose is never executed."""
 
 import json
 import math
@@ -20,6 +20,9 @@ DISABLED = (
     "multi_agent",
 )
 REASONS = {
+    "Foreground CPU reserve",
+    "Foreground GPU pressure",
+    "Foreground RAM pressure",
     "",
     "CPU slots reserved",
     "CPU busy",
@@ -82,11 +85,12 @@ def payload(state, need, reason, policy):
 
 def codex(prompt, decision):
     binary = executable()
+    choices = list(decision) if isinstance(decision, tuple) else [decision]
     schema = {
         "type": "object",
         "additionalProperties": False,
         "properties": {
-            "decision": {"type": "string", "enum": [decision]},
+            "decision": {"type": "string", "enum": choices},
             "why": {"type": "string"},
             "next_measurement": {"type": "string"},
         },
@@ -184,13 +188,15 @@ def codex(prompt, decision):
                     "Codex could not confirm the requested model. No advice shown."
                 )
             answer = json.loads(result.stdout)
-            if not isinstance(answer, dict) or answer.get("decision") != decision:
+            if not isinstance(answer, dict) or answer.get("decision") not in choices:
                 raise ValueError("Unexpected decision")
             parts = [answer.get(k) for k in ("why", "next_measurement")]
             if not all(
                 isinstance(x, str) and x.strip() and len(x) <= 400 for x in parts
             ):
                 raise ValueError("Malformed response")
+            if isinstance(decision, tuple):
+                return answer["decision"]
             return " ".join(" ".join(x.split()) for x in parts)
     except subprocess.TimeoutExpired:
         raise RuntimeError("Codex timed out. Scheduling is still available.") from None
