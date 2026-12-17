@@ -128,10 +128,10 @@ class Dashboard:
     def automatic(self, page):
         box = panel(page, padx=20, pady=18)
         box.pack(fill="both", expand=True)
-        label(box, "Automatic regulation", 16, FG, True).pack(anchor="w")
+        label(box, "Active resource switching", 16, FG, True).pack(anchor="w")
         label(
             box,
-            "Follow the active window or use Choose task in the widget. Auto can raise one supported app’s CPU priority, lower busy workers and hold new managed jobs. It stays active after this window closes.",
+            "Auto follows your active window or a task you select in the widget. It adjusts eligible CPU priorities and can delay managed jobs to keep your work responsive. Auto stays on after this window closes.",
             10,
             SOFT,
             wraplength=760,
@@ -148,7 +148,7 @@ class Dashboard:
             ).pack(side="left", padx=(0, 10))
         label(
             box,
-            "Auto + Codex sends a broad activity category, aggregate load and selection flag to OpenAI if pressure persists. Up to 6 automatic requests per 24 hours, at least 15 minutes apart. Uses your ChatGPT sign-in.",
+            "Auto + Codex adds AI backup when pressure persists. It sends an activity category, overall load and selection flag to OpenAI to choose a profile. Uses your ChatGPT sign-in for up to 6 automatic requests per 24 hours, at least 15 minutes apart.",
             10,
             SOFT,
             wraplength=765,

@@ -1,1 +1,1 @@
-"""PCGuvnah — local resource scheduling for cooperating workloads."""
+"""PCGuvnah is an active resource switcher for Windows with optional AI backup from Codex."""

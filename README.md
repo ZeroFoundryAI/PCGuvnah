@@ -1,8 +1,18 @@
 # PCGuvnah
 
-PCGuvnah protects the active Windows app when background work competes for resources. It also schedules opt-in jobs against live CPU, memory and GPU budgets. It runs under your account. No background installation, admin access, cloud account or AI model is required.
+**PCGuvnah is an active resource switcher for Windows with optional AI backup from Codex.** It aims to keep the app you're using responsive when several programs compete for the same PC.
 
-**Measured on one workstation.** Six concurrent vector searches finished in 1.17 seconds with the scheduler and 3.16 seconds with default settings in the repeat test. Giving a Blender render exclusive GPU access cut peak additional VRAM by half, but the two renders together took longer. [See both experiments, all timed pairs and the limitations](BENCHMARK.md).
+Turn on **Auto** and switch from a video editor to a game, then back to the editor. PCGuvnah follows the active window, temporarily lowers the CPU priority of eligible background work and releases game-specific changes when you switch away. To keep a render, build or agent job in focus while you work elsewhere, use **Choose task** in the desktop widget.
+
+| What happens | How PCGuvnah responds |
+|---|---|
+| You change windows | The local controller reassesses priorities. It can ask Windows to favor a supported app and checks whether the change succeeded. |
+| CPU, RAM or GPU capacity runs low | It can delay new jobs in its managed queue. During a game, it can also lower memory priority and request efficiency mode for eligible background apps. |
+| Resource pressure persists | With **Auto + Codex**, the controller can automatically ask Codex to choose a balanced or focus profile. Local scheduling continues while it waits. Games and pinned tasks already use focus, so AI requests pause. |
+
+**Local only** works without a cloud account or AI model. Both modes run under your Windows account without an administrator prompt or a background service. The widget shows what changed. Results depend on the workload and which changes Windows permits.
+
+[See the benchmark results and tradeoffs](BENCHMARK.md) · [Read what stays local and what Codex receives](PRIVACY.md)
 
 ## Start on Windows
 

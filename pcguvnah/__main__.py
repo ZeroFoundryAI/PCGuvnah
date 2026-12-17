@@ -6,7 +6,7 @@ from pathlib import Path
 
 def main():
     parser = argparse.ArgumentParser(
-        description="PCGuvnah • local workstation controller"
+        description="PCGuvnah • Active resource switcher for Windows with optional AI backup from Codex"
     )
     commands = parser.add_subparsers(dest="command")
     auto = commands.add_parser(
