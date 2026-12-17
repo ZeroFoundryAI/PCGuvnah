@@ -186,7 +186,7 @@ class Dashboard:
             if data.get("game_priority") == "access denied":
                 priority = "Windows denied the game priority request"
             self.limits.config(
-                text=f"Primary CPU priority   {priority}\nReduced background priority   CPU {data['adjusted']}   /   Memory {data.get('memory_lowered', 0)}\nManaged queue slots reserved   {data['reserve']}\nBackground GPU jobs   {'on hold' if data['protect_gpu'] else 'normal'}\nBackground starts   {'on hold for RAM' if data['protect_ram'] else 'on hold for disk' if data.get('protect_disk') else 'normal'}"
+                text=f"Primary CPU priority   {priority}\nBackground processes   CPU {data['adjusted']}   /   RAM {data.get('memory_lowered', 0)}   /   Eco {data.get('eco_lowered', 0)}\nManaged queue slots reserved   {data['reserve']}\nBackground GPU jobs   {'on hold' if data['protect_gpu'] else 'normal'}\nBackground starts   {'on hold for RAM' if data['protect_ram'] else 'on hold for disk' if data.get('protect_disk') else 'normal'}"
             )
         else:
             self.auto_info.config(

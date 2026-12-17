@@ -57,6 +57,22 @@ class Hints(unittest.TestCase):
         self.assertEqual(self.write.call_count, 2)
         self.api.CloseHandle.assert_called_once_with(77)
 
+    def test_eco_respects_other_power_controls_and_user_edits(self):
+        eco = mp.EcoHints()
+        eco.read = Mock(return_value=(4, 0))
+        eco.write = Mock(return_value=True)
+        eco.sync(self.active)
+        eco.sync({})
+        eco.write.assert_not_called()
+        eco.read.return_value = (0, 0)
+        eco.sync(self.active)
+        eco.read.return_value = (1, 1)
+        self.assertEqual(eco.confirmed(), 1)
+        eco.read.return_value = (1, 0)
+        eco.sync({})
+        eco.write.assert_called_once_with(77, (1, 1))
+        self.assertFalse(eco.owned)
+
     def test_externally_changed(self):
         self.hints.sync(self.active)
         self.state = 2
@@ -93,6 +109,30 @@ class Hints(unittest.TestCase):
 
 @unittest.skipUnless(os.name == "nt", "Windows memory priority")
 class WindowsHint(unittest.TestCase):
+    def test_eco_round_trip_on_child(self):
+        child = subprocess.Popen(
+            [sys.executable, "-c", "import sys; sys.stdin.read()"],
+            stdin=subprocess.PIPE,
+        )
+        eco = mp.EcoHints()
+        handle = None
+        try:
+            process = psutil.Process(child.pid)
+            handle = mp.api.OpenProcess(0x1000, False, child.pid)
+            self.assertTrue(handle)
+            if eco.read(handle) != eco.default:
+                self.skipTest("No default Windows power policy available")
+            eco.sync({(child.pid, process.create_time()): process})
+            self.assertEqual(eco.read(handle), eco.reduced)
+            eco.sync({})
+            self.assertEqual(eco.read(handle), eco.default)
+        finally:
+            eco.sync({})
+            if handle:
+                mp.api.CloseHandle(handle)
+            child.stdin.close()
+            child.wait(timeout=5)
+
     def test_disposable_process(self):
         child = subprocess.Popen(
             [sys.executable, "-c", "import sys; sys.stdin.read()"],

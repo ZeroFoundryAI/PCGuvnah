@@ -8,7 +8,7 @@ import sys
 from time import monotonic
 
 import psutil
-from .memory_priority import MemoryHints
+from .memory_priority import EcoHints, MemoryHints
 
 # Only these worker types are eligible for a reduction outside gameplay.
 WORKERS = frozenset(
@@ -206,6 +206,7 @@ def worker_times(pid):
 class Demand:
     def __init__(self):
         self.previous = {}
+        self.parents = {}
         self.last = monotonic()
         self.own = psutil.Process()
         self.owner = self.own.username()
@@ -216,6 +217,7 @@ class Demand:
         now = monotonic()
         scale = 100 / max(0.01, now - self.last) / (psutil.cpu_count() or 1)
         current = {}
+        parents = None
         load = []
         for pid, name in names.items():
             desktop = foreground_game and name in GAME_BACKGROUND
@@ -232,8 +234,18 @@ class Demand:
                     continue
                 # Only candidates need token and exemption lookups. Check again
                 # against a live handle before passing an identity to the helper.
+                # On Windows each Process.ppid() rebuilds the whole process
+                # table. Parent IDs are fixed at creation. Cache by birth time,
+                # then recheck live ancestry in the helper before any change.
+                if key not in self.parents:
+                    if parents is None:
+                        parents = {}
+                        inventory(parents)
+                    if pid not in parents:
+                        continue
+                    self.parents[key] = parents[pid]
+                parent = self.parents[key]
                 p = psutil.Process(pid)
-                parent = p.ppid()
                 if (
                     parent == front
                     or protected(pid)
@@ -247,6 +259,7 @@ class Demand:
             except (psutil.Error, OSError):
                 continue
         self.last, self.previous = now, current
+        self.parents = {k: v for k, v in self.parents.items() if k in current}
         return sorted(load, reverse=True)
 
 
@@ -259,6 +272,7 @@ class PriorityLease:
         self.blocked_game = None
         self.denied = False
         self.memory = MemoryHints()
+        self.eco = EcoHints()
         self.game_window = None
         self.game_pid = 0
         self.owner = psutil.Process().username()
@@ -354,12 +368,21 @@ class PriorityLease:
                 )
             return False
 
+    def release_all(self):
+        self.eco.sync({})
+        self.memory.sync({})
+        for key in list(self.changed):
+            self.restore(key)
+        return (
+            self.release_primary()
+            and not self.changed
+            and not self.memory.owned
+            and not self.eco.owned
+        )
+
     def check_window(self):
         if self.game_window and user.GetForegroundWindow() != self.game_window:
-            self.memory.sync({})
-            for key in list(self.changed):
-                self.restore(key)
-            if self.release_primary() and not self.changed and not self.memory.owned:
+            if self.release_all():
                 self.game_window = None
                 self.blocked_game = None
                 self.denied = False
@@ -451,6 +474,18 @@ class PriorityLease:
         ):
             hints = {key: self.changed[key] for key in wanted if key in self.changed}
         self.memory.sync(hints)
+        # Restrict EcoQoS to busy desktop apps we actually lowered on both
+        # axes. No workers, voice apps, or processes with an explicit policy.
+        self.eco.sync(
+            {
+                key: proc
+                for key, proc in hints.items()
+                if names.get(key[0]) in GAME_BACKGROUND
+                and key in self.memory.owned
+                and self.memory.read(self.memory.owned[key][0]) == self.memory.reduced
+                and user.GetForegroundWindow() == self.game_window
+            }
+        )
         return len(self.changed)
 
 
@@ -499,15 +534,13 @@ def serve():
                     raised=raised,
                     denied=lease.denied,
                     memory=lease.memory.confirmed(),
+                    eco=lease.eco.confirmed(),
                 )
             print(json.dumps(result), flush=True)
             deadline = monotonic() + 15
     finally:
         for _ in range(3):
-            lease.memory.sync({})
-            for key in list(lease.changed):
-                lease.restore(key)
-            if lease.release_primary() and not lease.changed and not lease.memory.owned:
+            if lease.release_all():
                 break
             sleep(0.25)
 

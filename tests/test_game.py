@@ -22,6 +22,47 @@ def state(free=5200):
 
 
 class GameMode(unittest.TestCase):
+    @patch("pcguvnah.priority.session", return_value=1)
+    @patch("pcguvnah.priority.protected", return_value=False)
+    @patch("pcguvnah.priority.psutil.Process")
+    def test_parent_snapshot_scoped_to_process_lifetime(self, process, *_):
+        proc = process.return_value
+        proc.pid = 12
+        proc.username.return_value = "owner"
+        proc.create_time.return_value = 22
+        proc.name.return_value = "chrome.exe"
+        d = Demand()
+        names = {2: "chrome.exe", 3: "chrome.exe"}
+        parents = {2: 5, 3: 5}
+        born = {2: 20, 3: 30}
+        with (
+            patch(
+                "pcguvnah.priority.inventory", side_effect=lambda p: p.update(parents)
+            ) as scan,
+            patch(
+                "pcguvnah.priority.worker_times", side_effect=lambda p: (born[p], used)
+            ),
+            patch("pcguvnah.priority.psutil.cpu_count", return_value=1),
+        ):
+            used = 0
+            self.assertFalse(d.sample(1, names, True, True))
+            used += 1
+            self.assertEqual(len(d.sample(1, names, True, True)), 2)
+            used += 1
+            self.assertFalse(d.sample(5, names, True, True))
+            self.assertEqual(scan.call_count, 1)
+            born[2] = 99
+            parents[2] = 1
+            used += 1
+            d.sample(1, names, True, True)
+            self.assertNotIn((2, 20), d.parents)
+            used += 1
+            self.assertEqual(len(d.sample(1, names, True, True)), 1)
+            self.assertEqual(scan.call_count, 2)
+            d.sample(1, {}, True, True)
+            self.assertFalse(d.parents)
+            proc.ppid.assert_not_called()
+
     @unittest.skipUnless(os.name == "nt", "Windows process times")
     def test_worker_clock_and_identity(self):
         import psutil
@@ -33,6 +74,7 @@ class GameMode(unittest.TestCase):
         self.assertLessEqual(before[1], t.user + t.system + 0.02)
         self.assertGreaterEqual(after[1] + 0.02, t.user + t.system)
 
+    @patch("pcguvnah.priority.inventory", lambda parents: parents.update({3: 2}))
     @patch("pcguvnah.priority.session", return_value=1)
     @patch("pcguvnah.priority.protected", return_value=False)
     @patch("pcguvnah.priority.psutil.Process")
@@ -42,7 +84,6 @@ class GameMode(unittest.TestCase):
         worker.pid = 3
         worker.username.return_value = "owner"
         worker.name.return_value = "python.exe"
-        worker.ppid.return_value = 2
         worker.create_time.return_value = 13
         demand = Demand()
         demand.exempt = set()

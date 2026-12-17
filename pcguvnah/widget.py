@@ -461,7 +461,7 @@ class Widget:
                 self.text(
                     16,
                     440,
-                    f"Game priority {report['priority']}   ·   Peak↓  CPU {report.get('peak_lowered', 0)}   RAM {report.get('peak_memory_hints', 0)}",
+                    f"GAME {report['priority']}  ·  Peak↓ CPU {report.get('peak_lowered', 0)}  RAM {report.get('peak_memory_hints', 0)}  Eco {report.get('peak_eco', 0)}",
                     12,
                     BLUE,
                 )

@@ -1,4 +1,4 @@
-"""Temporary Windows memory hints for existing, verified CPU leases only."""
+"""Temporary Windows memory and energy hints for verified CPU leases only."""
 
 import ctypes
 from ctypes import wintypes
@@ -9,6 +9,16 @@ import psutil
 NORMAL = 5
 BELOW_NORMAL = 4
 PROCESS_MEMORY_PRIORITY = 0
+PROCESS_POWER_THROTTLING = 4
+
+
+class PowerState(ctypes.Structure):
+    _fields_ = [
+        ("version", wintypes.DWORD),
+        ("control", wintypes.DWORD),
+        ("state", wintypes.DWORD),
+    ]
+
 
 if os.name == "nt":
     api = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -38,7 +48,7 @@ def write_priority(handle, level):
     )
 
 
-class MemoryHints:
+class _Hints:
     """Keep the original handle for restoration, even if the PID is recycled."""
 
     def __init__(self):
@@ -52,10 +62,10 @@ class MemoryHints:
                 continue
             try:
                 if proc.is_running():
-                    actual = read_priority(handle)
+                    actual = self.read(handle)
                     if actual is None:
                         continue
-                    if actual == BELOW_NORMAL and not write_priority(handle, NORMAL):
+                    if actual == self.reduced and not self.write(handle, self.default):
                         continue
             except psutil.NoSuchProcess:
                 pass
@@ -74,9 +84,9 @@ class MemoryHints:
             try:
                 if not proc.is_running() or proc.create_time() != key[1]:
                     continue
-                if read_priority(handle) != NORMAL:
+                if self.read(handle) != self.default:
                     continue
-                if write_priority(handle, BELOW_NORMAL):
+                if self.write(handle, self.reduced):
                     self.owned[key] = (handle, proc)
                     self.skipped.discard(key)
             except (OSError, psutil.Error):
@@ -86,4 +96,44 @@ class MemoryHints:
                     api.CloseHandle(handle)
 
     def confirmed(self):
-        return sum(read_priority(h) == BELOW_NORMAL for h, _ in self.owned.values())
+        return sum(self.read(h) == self.reduced for h, _ in self.owned.values())
+
+
+class MemoryHints(_Hints):
+    default = NORMAL
+    reduced = BELOW_NORMAL
+
+    @staticmethod
+    def read(handle):
+        return read_priority(handle)
+
+    @staticmethod
+    def write(handle, level):
+        return write_priority(handle, level)
+
+
+class EcoHints(_Hints):
+    # Respect any existing explicit power policy, including timer overrides.
+    default = (0, 0)
+    reduced = (1, 1)  # PROCESS_POWER_THROTTLING_EXECUTION_SPEED
+
+    @staticmethod
+    def read(handle):
+        value = PowerState(1, 0, 0)
+        if api.GetProcessInformation(
+            handle, PROCESS_POWER_THROTTLING, ctypes.byref(value), ctypes.sizeof(value)
+        ):
+            return value.control, value.state
+        return None
+
+    @staticmethod
+    def write(handle, masks):
+        value = PowerState(1, *masks)
+        return bool(
+            api.SetProcessInformation(
+                handle,
+                PROCESS_POWER_THROTTLING,
+                ctypes.byref(value),
+                ctypes.sizeof(value),
+            )
+        )

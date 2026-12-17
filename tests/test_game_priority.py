@@ -114,6 +114,27 @@ class GameHandoff(unittest.TestCase):
         self.assertFalse(self.lease.denied)
         self.assertEqual(self.nice[2], self.normal)
 
+    def test_eco_only_for_confirmed_desktop_leases_and_release_on_blur(self):
+        memory = self.lease.memory
+        eco = self.lease.eco
+        key = (2, 42)
+        memory.sync = Mock()
+        memory.read = Mock(return_value=memory.reduced)
+        eco.sync = Mock()
+        self.lease.sync([key], 1, True, True)
+        eco.sync.assert_called_with({})
+        memory.owned[key] = (123, self.procs[2])
+        self.lease.sync([key], 1, True, True)
+        eco.sync.assert_called_with({key: self.procs[2]})
+        self.lease.sync([key], 1, True, False)
+        eco.sync.assert_called_with({})
+        self.lease.sync([key], 1, True, True)
+        self.hwnd = 22
+        self.lease.check_window()
+        eco.sync.assert_called_with({})
+        memory.sync.assert_called_with({})
+        self.assertEqual(self.nice[2], self.normal)
+
     def test_never_overwrite_user_change(self):
         self.lease.sync([(2, 42)], 1, True)
         self.lease.favor((1, 42), False)

@@ -279,6 +279,7 @@ class Guard:
         self.raised = False
         self.denied = False
         self.memory = 0
+        self.eco = 0
         self.last_used = 0
 
     def update(
@@ -293,6 +294,7 @@ class Guard:
         self.raised = False
         self.denied = False
         self.memory = 0
+        self.eco = 0
         if self.child and self.child.poll() is not None:
             self.close()
         if targets or boost:
@@ -316,6 +318,7 @@ class Guard:
             self.raised = response["raised"]
             self.denied = response.get("denied", False)
             self.memory = response.get("memory", 0)
+            self.eco = response.get("eco", 0)
             n = response["lower"]
             if (
                 not n
@@ -522,6 +525,9 @@ def observe():
                     proof.game["peak_memory_hints"] = max(
                         proof.game.get("peak_memory_hints", 0), guard.memory
                     )
+                    proof.game["peak_eco"] = max(
+                        proof.game.get("peak_eco", 0), guard.eco
+                    )
                 extra["in_game"] = bool(game_key and front == game_key[0])
                 extra.update(
                     slots=engine.slots,
@@ -532,6 +538,7 @@ def observe():
                     raised=guard.raised,
                     game_focus=gaming,
                     memory_lowered=guard.memory,
+                    eco_lowered=guard.eco,
                     game_priority=proof.game["priority"]
                     if foreground_game and proof.game
                     else "inactive",
