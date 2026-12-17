@@ -1,16 +1,19 @@
-"""Optional read-only Intel PresentMon 2.5 service client for a game."""
+"""Optional read-only Intel PresentMon 2.5 service client for the active game."""
 
 import ctypes as c
 import time
 from collections import deque
 from math import ceil
+from statistics import median
 from contextlib import contextmanager
 import os
 from pathlib import Path
 
-from .activity import GAME
+import json
+import sys
+import psutil
 from .signals import live, read
-from .priority import inventory
+from .target import identify
 
 
 class Element(c.Structure):
@@ -99,6 +102,7 @@ class FrameStats:
         self.hitches = 0
         self.worst = 0
         self.window = deque(maxlen=30)
+        self.spikes = deque(maxlen=self.window.maxlen)
 
     @classmethod
     def resume(cls, start, row):
@@ -135,6 +139,10 @@ class FrameStats:
         self.hitches += sum(m > 1000 / 30 for m in ms)
         self.worst = max(self.worst, max(ms))
         self.window.append(ms)
+        # A steady 30 FPS menu straddles 33.3 ms. Compare each frame with
+        # its own batch so changing cadence alone doesn't flag the whole menu.
+        threshold = 2 * median(ms)
+        self.spikes.append(sum(m > threshold for m in ms))
         recent = sorted(m for segment in self.window for m in segment)
         return dict(
             frames=self.frames,
@@ -143,6 +151,7 @@ class FrameStats:
             windows=self.samples,
             over=self.over,
             recent=round(1000 * len(recent) / sum(recent), 1),
+            recent_spikes=sum(self.spikes),
             p99=round(recent[ceil(len(recent) * 0.99) - 1], 1),
             worst=round(self.worst, 1),
             hitches=self.hitches,
@@ -152,14 +161,19 @@ class FrameStats:
 def watch():
     from .auto import store
     from .priority import user, wintypes
-    import psutil
 
     state = live()
-    clients = [p for p, n in inventory().items() if n == GAME]
-    if len(clients) != 1 or state.get("game") != "playing":
+    pid, born, start = json.loads(sys.stdin.readline())
+    if (
+        state.get("game") != "playing"
+        or (state.get("game_report") or {}).get("start") != start
+    ):
         return
-    pid = clients[0]
-    start = state["game_report"]["start"]
+    if identify(pid) != (pid, born):
+        return
+    client = psutil.Process(pid)
+    if client.create_time() != born:
+        return
     stats = FrameStats.resume(start, read("frames.json", {}))
     focused_ticks = 0
     psutil.Process().nice(psutil.BELOW_NORMAL_PRIORITY_CLASS)
@@ -167,7 +181,11 @@ def watch():
         while True:
             time.sleep(1)
             state = live()
-            if state.get("game") != "playing" or state["game_report"]["start"] != start:
+            if (
+                not client.is_running()
+                or state.get("game") != "playing"
+                or state["game_report"]["start"] != start
+            ):
                 break
             current = wintypes.DWORD()
             user.GetWindowThreadProcessId(user.GetForegroundWindow(), c.byref(current))
@@ -184,6 +202,6 @@ def watch():
 if __name__ == "__main__":
     try:
         watch()
-    except (OSError, AttributeError, KeyError, ValueError):
+    except (OSError, AttributeError, KeyError, ValueError, TypeError, psutil.Error):
         # No supported service or process. Regulation stays independent.
         pass

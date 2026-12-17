@@ -182,8 +182,11 @@ class Dashboard:
                 else f"{'Selected' if data.get('pinned') else 'Following'} · {description(data)}   /   {data['profile']}   /   Codex {data['ai']}   /   {data['requests']} of 6 calls"
             )
             self.auto_info.config(text=state)
+            priority = "raised" if data.get("raised") else "unchanged"
+            if data.get("game_priority") == "access denied":
+                priority = "Windows denied the game priority request"
             self.limits.config(
-                text=f"Primary CPU priority   {'raised' if data.get('raised') else 'unchanged'}\nBackground workers at reduced priority   {data['adjusted']}\nManaged queue slots reserved   {data['reserve']}\nBackground GPU jobs   {'on hold' if data['protect_gpu'] else 'normal'}\nBackground starts   {'on hold for RAM' if data['protect_ram'] else 'on hold for disk' if data.get('protect_disk') else 'normal'}"
+                text=f"Primary CPU priority   {priority}\nReduced background priority   CPU {data['adjusted']}   /   Memory {data.get('memory_lowered', 0)}\nManaged queue slots reserved   {data['reserve']}\nBackground GPU jobs   {'on hold' if data['protect_gpu'] else 'normal'}\nBackground starts   {'on hold for RAM' if data['protect_ram'] else 'on hold for disk' if data.get('protect_disk') else 'normal'}"
             )
         else:
             self.auto_info.config(
@@ -598,9 +601,7 @@ class Dashboard:
             if io:
                 lines.append(f"Read {io[0]}   /   Write {io[1]} MiB/s")
             if s.get("light"):
-                self.proc.config(
-                    text="Process detail paused while a game is in front"
-                )
+                self.proc.config(text="Process detail paused while a game is in front")
                 lines.append("Drive scans paused")
             self.storage.config(text="\n".join(lines))
         else:

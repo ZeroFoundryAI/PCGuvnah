@@ -11,10 +11,12 @@ import psutil
 
 from .priority import CATEGORIES, WORKERS, activity_names, session, protected
 from .signals import live
+from .games import eligible
 
 # process identifier and exact psutil birth time. A second copy rejects torn reads.
 SLOT = struct.Struct("<Id")
 CHANNEL = "Local\\PCGuvnah-foreground-v1"
+GAME_CHANNEL = CHANNEL + "-game"
 KNOWN = WORKERS.union(*CATEGORIES.values())
 PROMOTABLE = KNOWN - CATEGORIES["games"] - CATEGORIES["meeting"]
 
@@ -71,8 +73,8 @@ def candidates():
     return sorted(rows)
 
 
-def channel():
-    return mmap.mmap(-1, 2 * SLOT.size, tagname=CHANNEL)
+def channel(label=CHANNEL):
+    return mmap.mmap(-1, 2 * SLOT.size, tagname=label)
 
 
 def choose(pid, born=None):
@@ -95,9 +97,30 @@ def choose(pid, born=None):
         view[:] = SLOT.pack(*key) * 2
 
 
+def choose_game(pid, born=None):
+    """Classify a window while it runs. Never pin its priority across Alt+Tab."""
+    if os.name != "nt" or not live().get("game_selector"):
+        raise RuntimeError("Enable Auto first")
+    try:
+        key = identify(pid) if pid else (0, 0.0)
+        if pid and (
+            pid not in windows()
+            or protected(pid)
+            or (born is not None and born != key[1])
+            or not eligible(psutil.Process(pid).name())
+        ):
+            raise ValueError("Choose an eligible game window")
+    except (OSError, psutil.Error, OverflowError) as exc:
+        raise ValueError("Game window unavailable") from exc
+    with channel(GAME_CHANNEL) as view:
+        view[:] = SLOT.pack(*key) * 2
+    if pid:
+        choose(0)
+
+
 class Selector:
-    def __init__(self):
-        self.view = channel()
+    def __init__(self, label=CHANNEL):
+        self.view = channel(label)
         self.view[:] = bytes(2 * SLOT.size)
         self.last = self.view[:]
 
@@ -127,20 +150,15 @@ class Selector:
                 return
 
 
-def primary(front, kind, names, selected, phase):
-    """A running client only owns the game profile when selected or in front."""
-    from .activity import GAME
-
+def primary(front, kind, names, selected, game_key):
+    """Follow the active window unless a priority task is explicitly selected."""
     pid = selected[0] if selected else front
-    name = names.get(pid, "")
     if selected:
-        kind = category(name)
-    playing = name == GAME or (
-        phase == "launching" and not selected and kind == "games"
+        kind = category(names.get(pid, ""))
+    playing = bool(
+        game_key and (selected == game_key if selected else front == game_key[0])
     )
-    if playing:
-        kind = "games"
-    return pid, kind, playing
+    return pid, "games" if playing else kind, playing
 
 
 class Rates:

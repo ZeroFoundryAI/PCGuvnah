@@ -7,7 +7,7 @@ from tkinter import font
 
 from .auto import spawn, preference, resume, store
 from .signals import home, read, live
-from .target import candidates, choose
+from .target import candidates, choose, choose_game
 from .priority import mark, unmark
 
 BG = "#0e1722"
@@ -42,8 +42,6 @@ def description(s):
         return "No live signal"
     if s.get("game_focus", True) and s.get("game") == "playing":
         return "GAME"
-    if s.get("game_focus", True) and s.get("game") == "launching":
-        return "GAME launching"
     if s.get("target"):
         return s["target"].capitalize()
     return s.get("activity", "monitoring").capitalize()
@@ -175,14 +173,14 @@ class Widget:
         win.attributes("-topmost", self.pin)
         tk.Label(
             win,
-            text="Keep one task in focus",
+            text="Choose a primary task or game",
             bg=BG,
             fg=WHITE,
             font=("Segoe UI", 14, "bold"),
         ).pack(anchor="w")
         status = tk.Label(
             win,
-            text="Follows the active window again when the task exits.",
+            text="Use task keeps priority. Game follows the active window.",
             bg=BG,
             fg=SOFT,
         )
@@ -222,12 +220,13 @@ class Widget:
                     f"  {'Worker' if worker else 'Window'}    {name}    ·    {pid}",
                 )
 
-        def select(event=None):
+        def select(event=None, as_game=False):
             if not items.curselection():
                 status.configure(text="Select a window or worker first.")
                 return
             try:
-                choose(*rows[items.curselection()[0]][2])
+                action = choose_game if as_game else choose
+                action(*rows[items.curselection()[0]][2])
             except (RuntimeError, ValueError, OSError) as exc:
                 status.configure(text=str(exc))
                 return
@@ -236,8 +235,22 @@ class Widget:
         items.bind("<Double-Button-1>", select)
         win.bind("<Return>", select)
         win.bind("<Escape>", lambda event: win.destroy())
+
+        def game_action():
+            if live().get("manual_game"):
+                try:
+                    choose_game(0)
+                except (ValueError, RuntimeError, OSError) as exc:
+                    status.configure(text=str(exc))
+                    return
+                win.destroy()
+            else:
+                select(as_game=True)
+
+        game_label = "Auto games" if live().get("manual_game") else "Use as game"
         for label, action in [
             ("Use task", select),
+            (game_label, game_action),
             ("Refresh", refresh),
             ("Cancel", win.destroy),
         ]:
@@ -248,7 +261,7 @@ class Widget:
                 bg=MINT if label == "Use task" else PANEL,
                 fg=BG if label == "Use task" else BLUE,
                 bd=0,
-                padx=13,
+                padx=9,
                 pady=6,
             ).pack(side="left", padx=(0, 8), pady=(12, 0))
         refresh()
@@ -353,19 +366,22 @@ class Widget:
         current = (s.get("game_report") or {}).get("frames", {})
         frames = current or (read("last-game.json", {}) or {}).get("frames", {})
         if frames:
-            prefix = (
-                "GAME" if current and s.get("game") == "playing" else "Last game"
-            )
+            prefix = "GAME" if current and s.get("game") == "playing" else "Last game"
             if (
                 current
                 and s.get("game") == "playing"
                 and time.time() - frames.get("at", 0) > 5
             ):
                 prefix = "Paused"
+            pacing = (
+                f"{frames['recent_spikes']} recent spikes"
+                if "recent_spikes" in frames
+                else f"{frames['hitches']} over 33 ms"
+            )
             self.text(
                 25,
                 180,
-                f"{prefix}   ·   {frames['fps']:.1f} avg FPS   ·   {frames['hitches']} over 33 ms",
+                f"{prefix}  ·  {frames['fps']:.1f} avg FPS  ·  {pacing}",
                 13,
                 WHITE,
                 True,
@@ -377,7 +393,7 @@ class Widget:
                 12,
                 BLUE,
             )
-        elif s.get("game") in ("playing", "launching"):
+        elif s.get("game") == "playing":
             self.text(25, 180, "Waiting for foreground frame data", 13, WHITE, True)
             self.text(25, 204, "Requires Intel PresentMon API 3.3", 12, SOFT)
         else:
@@ -412,7 +428,7 @@ class Widget:
                 self.text(
                     16,
                     367,
-                    f"{frames['over']}/{frames['windows']} windows above 120 FPS   ·   worst {frames['worst']} ms",
+                    f"{frames['over']}/{frames['windows']} >120 FPS  ·  {frames['hitches']} >33.3 ms  ·  max {frames['worst']} ms",
                     12,
                     WHITE,
                 )
@@ -439,10 +455,21 @@ class Widget:
                 12,
                 GOLD if s.get("pressure") else BLUE,
             )
-            for i, e in enumerate(s.get("events", [])[:4]):
+            report = s.get("game_report") or read("last-game.json", {}) or {}
+            offset = 0
+            if report.get("priority"):
                 self.text(
                     16,
-                    440 + i * 22,
+                    440,
+                    f"Game priority {report['priority']}   ·   Peak↓  CPU {report.get('peak_lowered', 0)}   RAM {report.get('peak_memory_hints', 0)}",
+                    12,
+                    BLUE,
+                )
+                offset = 1
+            for i, e in enumerate(s.get("events", [])[: 4 - offset]):
+                self.text(
+                    16,
+                    440 + (i + offset) * 22,
                     time.strftime("%H:%M", time.localtime(e["at"])) + "   " + e["text"],
                     12,
                     SOFT,

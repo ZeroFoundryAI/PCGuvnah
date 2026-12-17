@@ -8,8 +8,9 @@ import sys
 from time import monotonic
 
 import psutil
+from .memory_priority import MemoryHints
 
-# Only these background worker types are eligible for a reduction.
+# Only these worker types are eligible for a reduction outside gameplay.
 WORKERS = frozenset(
     {
         "ffmpeg.exe",
@@ -53,13 +54,16 @@ CATEGORIES = {
     "assistant": {"chatgpt.exe", "codex.exe", "claude.exe", "ollama.exe"},
     "browser": {"chrome.exe", "firefox.exe", "brave.exe", "msedge.exe"},
     "meeting": {"zoom.exe", "ms-teams.exe", "teams.exe", "discord.exe"},
-    "games": {
-        "steam.exe",
-        "epicgameslauncher.exe",
-        "gamebar.exe",
-        "example-game.exe",
-    },
+    "games": set(),
 }
+
+
+# Only while the game window owns the foreground. Exclude voice,
+# recording, overlays, system services, launchers and anti-cheat processes.
+GAME_BACKGROUND = frozenset(
+    CATEGORIES["browser"]
+    | {"claude.exe", "chatgpt.exe", "codex.exe", "code.exe", "cursor.exe"}
+)
 
 
 class LastInput(ctypes.Structure):
@@ -208,13 +212,14 @@ class Demand:
         self.session = session(self.own.pid)
         self.exempt = {self.own.pid, *(p.pid for p in self.own.parents())}
 
-    def sample(self, front, names, game=False):
+    def sample(self, front, names, game=False, foreground_game=False):
         now = monotonic()
         scale = 100 / max(0.01, now - self.last) / (psutil.cpu_count() or 1)
         current = {}
         load = []
         for pid, name in names.items():
-            if pid == front or pid in self.exempt or name not in WORKERS:
+            desktop = foreground_game and name in GAME_BACKGROUND
+            if pid == front or pid in self.exempt or not (name in WORKERS or desktop):
                 continue
             try:
                 if session(pid) != self.session:
@@ -223,7 +228,7 @@ class Demand:
                 key = pid, born
                 current[key] = total
                 pct = (total - self.previous.get(key, total)) * scale
-                if pct < (0.75 if game else 3):
+                if pct < (0.5 if desktop else 0.75 if game else 3):
                     continue
                 # Only candidates need token and exemption lookups. Check again
                 # against a live handle before passing an identity to the helper.
@@ -251,6 +256,11 @@ class PriorityLease:
     def __init__(self):
         self.changed = {}
         self.raised = None
+        self.blocked_game = None
+        self.denied = False
+        self.memory = MemoryHints()
+        self.game_window = None
+        self.game_pid = 0
         self.owner = psutil.Process().username()
         self.session = session(os.getpid())
 
@@ -281,6 +291,13 @@ class PriorityLease:
 
     def favor(self, key, pinned):
         from .target import PROMOTABLE
+        from .games import eligible
+
+        if not key or self.blocked_game != tuple(key):
+            self.blocked_game = None
+            self.denied = False
+        elif self.blocked_game:
+            return False
 
         if self.raised is not None:
             old = self.raised
@@ -301,13 +318,22 @@ class PriorityLease:
         if not key:
             return False
         pid, born = key
+        game = False
         try:
             proc = psutil.Process(pid)
+            name = proc.name().lower()
+            game = bool(
+                self.game_window
+                and self.game_pid == pid
+                and not pinned
+                and eligible(name)
+                and user.GetForegroundWindow() == self.game_window
+            )
             if (
                 pid == os.getpid()
                 or protected(pid)
                 or proc.create_time() != born
-                or proc.name().lower() not in PROMOTABLE
+                or (name not in PROMOTABLE and not game)
                 or proc.username() != self.owner
                 or session(pid) != self.session
                 or proc.nice() != psutil.NORMAL_PRIORITY_CLASS
@@ -318,19 +344,55 @@ class PriorityLease:
             proc.nice(psutil.ABOVE_NORMAL_PRIORITY_CLASS)
             self.raised = proc
             return proc.nice() == psutil.ABOVE_NORMAL_PRIORITY_CLASS
-        except (psutil.Error, OSError):
+        except (psutil.Error, OSError) as exc:
+            if game:
+                # Respect a denied request. Do not retry until the focus changes.
+                self.blocked_game = tuple(key)
+                self.denied = (
+                    isinstance(exc, (psutil.AccessDenied, PermissionError))
+                    or getattr(exc, "winerror", None) == 5
+                )
             return False
 
-    def sync(self, targets, primary=0):
+    def check_window(self):
+        if self.game_window and user.GetForegroundWindow() != self.game_window:
+            self.memory.sync({})
+            for key in list(self.changed):
+                self.restore(key)
+            if self.release_primary() and not self.changed and not self.memory.owned:
+                self.game_window = None
+                self.blocked_game = None
+                self.denied = False
+
+    def sync(self, targets, primary=0, foreground_game=False, low_ram=False):
+        from .games import eligible
+
         parents = {}
         names = inventory(parents) if targets else {}
-        front, kind = focus(names) if targets else (0, "unknown")
+        hwnd = user.GetForegroundWindow() if foreground_game else None
+        front, kind = focus(names) if targets or foreground_game else (0, "unknown")
+        self.game_pid = 0
+        if foreground_game:
+            if (
+                not hwnd
+                or primary != front
+                or user.GetForegroundWindow() != hwnd
+                or (targets and not eligible(names.get(front)))
+            ):
+                self.game_window = None
+                targets = []
+            else:
+                self.game_window = hwnd
+                self.game_pid = front
+        else:
+            self.game_window = None
+        allowed = WORKERS | GAME_BACKGROUND if foreground_game else WORKERS
         selected = {tuple(item) for item in targets[:8]}
         for key in list(self.changed):
             if key not in selected:
                 self.restore(key)
         wanted = set()
-        if front and kind not in {"idle", "unknown"} and targets:
+        if front and (kind not in {"idle", "unknown"} or self.game_window) and targets:
             lineage = set()
             ancestor = front
             while ancestor and ancestor not in lineage:
@@ -352,7 +414,7 @@ class PriorityLease:
                         or parents.get(pid, 0) == front
                         or (primary and parents.get(pid, 0) == primary)
                         or p.create_time() != born
-                        or p.name().lower() not in WORKERS
+                        or p.name().lower() not in allowed
                         or p.username() != self.owner
                         or session(pid) != self.session
                         or p.pid == os.getpid()
@@ -380,6 +442,15 @@ class PriorityLease:
         for key in list(self.changed):
             if key not in wanted:
                 self.restore(key)
+        hints = {}
+        if (
+            foreground_game
+            and low_ram
+            and self.game_window
+            and user.GetForegroundWindow() == self.game_window
+        ):
+            hints = {key: self.changed[key] for key in wanted if key in self.changed}
+        self.memory.sync(hints)
         return len(self.changed)
 
 
@@ -394,6 +465,7 @@ def serve():
     deadline = monotonic() + 15
     try:
         while monotonic() < deadline:
+            lease.check_window()
             if not kernel.PeekNamedPipe(
                 handle, None, 0, None, ctypes.byref(size), None
             ):
@@ -413,16 +485,29 @@ def serve():
                     lease.raised and request["boost"][0] != lease.raised.pid
                 ):
                     lease.release_primary()
-                lease.sync(request["lower"], request["primary"])
+                lease.sync(
+                    request["lower"],
+                    request["primary"],
+                    request.get("foreground_game", False),
+                    request.get("low_ram", False),
+                )
                 raised = lease.favor(request["boost"], request["pinned"])
-                result = dict(lower=list(lease.changed), raised=raised)
+                lease.check_window()
+                raised = raised and lease.raised is not None
+                result = dict(
+                    lower=list(lease.changed),
+                    raised=raised,
+                    denied=lease.denied,
+                    memory=lease.memory.confirmed(),
+                )
             print(json.dumps(result), flush=True)
             deadline = monotonic() + 15
     finally:
         for _ in range(3):
+            lease.memory.sync({})
             for key in list(lease.changed):
                 lease.restore(key)
-            if lease.release_primary() and not lease.changed:
+            if lease.release_primary() and not lease.changed and not lease.memory.owned:
                 break
             sleep(0.25)
 

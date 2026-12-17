@@ -3,43 +3,16 @@
 from collections import Counter, deque
 import time
 
-from .priority import WORKERS
-
-
-GAME = "example-game.exe"
-STARTERS = {
-    "example-game-launcher.exe",
-    "example-game-bootstrapper.exe",
-    "example-game-helper.exe",
-}
-
-
-class Game:
-    """Bridge the launcher handoff, tolerate short process gaps and detect exit."""
-
-    def __init__(self):
-        self.until = 0
-        self.state = "off"
-        self.launch = False
-
-    def detect(self, names, now):
-        if GAME in names:
-            self.state = "playing"
-            self.until = now + 10
-        elif (
-            STARTERS.intersection(names) and not self.launch and self.state != "playing"
-        ):
-            self.state = "launching"
-            self.until = now + 60
-        elif now >= self.until:
-            self.state = "off"
-        self.launch = bool(STARTERS.intersection(names))
-        return self.state
+from .priority import WORKERS, GAME_BACKGROUND
 
 
 def names_for(keys, by_pid):
     return dict(
-        Counter(by_pid[pid] for pid, born in keys if by_pid.get(pid) in WORKERS)
+        Counter(
+            by_pid[pid]
+            for pid, born in keys
+            if by_pid.get(pid) in WORKERS or by_pid.get(pid) in GAME_BACKGROUND
+        )
     )
 
 
@@ -62,7 +35,9 @@ class Evidence:
     def event(self, now, description):
         self.events.appendleft(dict(at=int(now), text=description))
 
-    def record(self, now, activity, phase, state, keys, by_pid, limits):
+    def record(
+        self, now, activity, phase, state, keys, by_pid, limits, foreground=True
+    ):
         active = set(map(tuple, keys))
         arrivals = active - self.last
         departed = self.last - active
@@ -79,7 +54,7 @@ class Evidence:
         on = phase != "off"
         if on and not self.game_on:
             self.game = dict(
-                start=int(now),
+                start=now,
                 samples=0,
                 changes=0,
                 peak_cpu=0,
@@ -88,7 +63,7 @@ class Evidence:
                 min_vram=None,
                 max_temp=None,
             )
-        if on:
+        if on and foreground:
             g = self.game
             g["samples"] += 1
             g["thermal_samples"] += int(limited is True)
@@ -108,8 +83,7 @@ class Evidence:
             self.event(
                 now,
                 {
-                    "launching": "Game launch detected",
-                    "playing": "Game client detected",
+                    "playing": "Game detected",
                     "off": "Game profile released",
                 }[phase],
             )

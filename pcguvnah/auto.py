@@ -13,8 +13,10 @@ import psutil
 
 from .advisor import codex, numeric
 from .policy import capacity
-from .priority import CATEGORIES, Demand, focus, activity_names
-from .activity import Game, Evidence, GAME
+from .priority import CATEGORIES, Demand, focus, activity_names, GAME_BACKGROUND
+from .activity import Evidence
+from .games import Game
+from .target import GAME_CHANNEL
 from .signals import home, read
 from .target import Selector, primary, Rates, PROMOTABLE, KNOWN
 from .telemetry import snapshot
@@ -152,6 +154,38 @@ class Advisor:
         return self.mode
 
 
+class GameBackground:
+    """Keep a short lease across bursts. A window change clears every lease."""
+
+    def __init__(self):
+        self.until = {}
+        self.low_ram = False
+
+    def memory_pressure(self, foreground_game, free_mib):
+        self.low_ram = bool(
+            foreground_game and free_mib < (2560 if self.low_ram else 2048)
+        )
+        return self.low_ram
+
+    def pick(self, now, foreground_game, load, names, targets):
+        if not foreground_game:
+            self.until.clear()
+            return targets
+        for pct, key in load:
+            if names.get(key[0]) in GAME_BACKGROUND and pct >= 0.5:
+                self.until[key] = now + 6
+        self.until = {
+            key: end
+            for key, end in self.until.items()
+            if end > now and names.get(key[0]) in GAME_BACKGROUND
+        }
+        active = [key for _, key in load if key in self.until or key in targets]
+        recent = sorted(self.until, key=self.until.get, reverse=True)
+        chosen = list(dict.fromkeys([*active, *targets, *recent]))[:8]
+        self.until = {k: self.until[k] for k in chosen if k in self.until}
+        return chosen
+
+
 class Regulator:
     def __init__(self, slots):
         self.slots = slots
@@ -243,10 +277,22 @@ class Guard:
     def __init__(self):
         self.child = None
         self.raised = False
+        self.denied = False
+        self.memory = 0
         self.last_used = 0
 
-    def update(self, targets, primary=0, boost=None, pinned=False):
+    def update(
+        self,
+        targets,
+        primary=0,
+        boost=None,
+        pinned=False,
+        foreground_game=False,
+        low_ram=False,
+    ):
         self.raised = False
+        self.denied = False
+        self.memory = 0
         if self.child and self.child.poll() is not None:
             self.close()
         if targets or boost:
@@ -256,11 +302,20 @@ class Guard:
                 return []
             self.child = spawn("pcguvnah.priority", pipe=True)
         try:
-            request = dict(lower=targets, primary=primary, boost=boost, pinned=pinned)
+            request = dict(
+                lower=targets,
+                primary=primary,
+                boost=boost,
+                pinned=pinned,
+                foreground_game=foreground_game,
+                low_ram=low_ram,
+            )
             self.child.stdin.write(json.dumps(request) + "\n")
             self.child.stdin.flush()
             response = json.loads(self.child.stdout.readline())
             self.raised = response["raised"]
+            self.denied = response.get("denied", False)
+            self.memory = response.get("memory", 0)
             n = response["lower"]
             if (
                 not n
@@ -300,12 +355,14 @@ def observe():
             return
         guard = Guard()
         selector = Selector()
+        manual_game = Selector(GAME_CHANNEL)
         protection = mark(os.getpid())
         rates = Rates()
         try:
             advice = Advisor()
             engine = Regulator(capacity())
             demand = Demand()
+            background = GameBackground()
             game = Game()
             proof = Evidence()
             previous = None
@@ -326,10 +383,21 @@ def observe():
                 hwnd = user.GetForegroundWindow()
                 names = activity_names()
                 front, kind = focus(names)
-                clients = [p for p, n in names.items() if n == GAME]
-                phase = game.detect(names.values(), started)
                 selected = selector.selected()
-                pid, kind, gaming = primary(front, kind, names, selected, phase)
+                manual = manual_game.selected()
+                previous_game = game.key
+                game_key = game.detect(front, names, selected, manual, started)
+                if (
+                    game_key
+                    and previous_game
+                    and previous_game != game_key
+                    and proof.game
+                ):
+                    store("last-game.json", dict(proof.game, end=int(time.time())))
+                    proof.game_on = False
+                    proof.previous = "off"
+                phase = "playing" if game_key else "off"
+                pid, kind, gaming = primary(front, kind, names, selected, game_key)
                 active = kind not in ("idle", "unknown")
                 identity = (pid, bool(selected), gaming)
                 switched = identity != previous_target
@@ -339,7 +407,12 @@ def observe():
                     engine.protect = False
                     engine.streak = engine.quiet = 0
                 previous_target = identity
-                load = demand.sample(front, names, gaming or bool(selected))
+                foreground_game = bool(
+                    gaming and front == pid and game_key and game_key[0] == front
+                )
+                load = demand.sample(
+                    front, names, gaming or bool(selected), foreground_game
+                )
                 if selected:
                     load = [(pct, k) for pct, k in load if k != selected]
                 check = started >= next_gpu
@@ -378,6 +451,9 @@ def observe():
                 if gaming or selected:
                     choice = "focus"
                 limits, targets = engine.step(kind, s, load, choice, gaming)
+                targets = background.pick(
+                    started, foreground_game, load, names, targets
+                )
                 if active and (selected or s["cpu"] >= 40):
                     limits["reserve"] = max(
                         limits["reserve"],
@@ -402,7 +478,16 @@ def observe():
                         boost = selected or (pid, psutil.Process(pid).create_time())
                     except (psutil.Error, OSError):
                         pass
-                keys = guard.update(targets, pid, boost, bool(selected))
+                if foreground_game:
+                    boost = game_key
+                keys = guard.update(
+                    targets,
+                    pid,
+                    boost,
+                    bool(selected) and not foreground_game,
+                    foreground_game,
+                    background.memory_pressure(foreground_game, s["free"]),
+                )
                 if switched or previous_boost != guard.raised:
                     if previous_boost and not guard.raised:
                         proof.event(time.time(), "Primary priority boost ended")
@@ -413,15 +498,48 @@ def observe():
                 previous_boost = guard.raised
                 adjusted = len(keys)
                 ended = proof.game_on and phase == "off"
-                extra = proof.record(time.time(), kind, phase, s, keys, names, limits)
-                extra["in_game"] = names.get(front) == GAME or (not front and gaming)
+                extra = proof.record(
+                    time.time(),
+                    kind,
+                    phase,
+                    s,
+                    keys,
+                    names,
+                    limits,
+                    foreground=bool(game_key and front == game_key[0]),
+                )
+                if foreground_game and proof.game:
+                    proof.game["priority"] = (
+                        "raised"
+                        if guard.raised
+                        else "access denied"
+                        if guard.denied
+                        else "unchanged"
+                    )
+                    proof.game["peak_lowered"] = max(
+                        proof.game.get("peak_lowered", 0), adjusted
+                    )
+                    proof.game["peak_memory_hints"] = max(
+                        proof.game.get("peak_memory_hints", 0), guard.memory
+                    )
+                extra["in_game"] = bool(game_key and front == game_key[0])
                 extra.update(
                     slots=engine.slots,
                     can_select=True,
+                    game_selector=True,
+                    manual_game=bool(manual),
                     pinned=bool(selected),
                     raised=guard.raised,
                     game_focus=gaming,
-                    target=name.removesuffix(".exe") if name in KNOWN else "",
+                    memory_lowered=guard.memory,
+                    game_priority=proof.game["priority"]
+                    if foreground_game and proof.game
+                    else "inactive",
+                    target="game"
+                    if gaming
+                    else name.removesuffix(".exe")
+                    if name in KNOWN
+                    else "",
                     pressure=pressure,
                     io=io,
                 )
@@ -461,7 +579,7 @@ def observe():
                 )
                 if tracking is not None and tracking.poll() is not None:
                     tracking = None
-                    if attempted in clients:
+                    if game_key and attempted == game_key:
                         row = read("frames.json", {})
                         recovered = (
                             isinstance(row, dict)
@@ -471,19 +589,24 @@ def observe():
                         )
                         failures = 0 if recovered else failures + 1
                         retry_at = started + (2 if recovered else 10 * failures)
-                if len(clients) == 1 and tracking is None:
-                    if attempted != clients[0]:
-                        attempted = clients[0]
+                if game_key and tracking is None:
+                    if attempted != game_key:
+                        attempted = game_key
                         failures = retry_at = 0
                 if (
-                    len(clients) == 1
+                    game_key
                     and tracking is None
                     and failures < 3
                     and started >= retry_at
                 ):
                     reader_started = time.time()
                     try:
-                        tracking = spawn("pcguvnah.frames")
+                        tracking = spawn("pcguvnah.frames", pipe=True)
+                        tracking.stdin.write(
+                            json.dumps([*game_key, proof.game["start"]]) + "\n"
+                        )
+                        tracking.stdin.close()
+                        tracking.stdout.close()
                     except OSError:
                         failures += 1
                         retry_at = started + 10 * failures
@@ -491,6 +614,7 @@ def observe():
         finally:
             unmark(protection)
             selector.view.close()
+            manual_game.view.close()
             guard.close()
             store("live.json", {"running": False})
 

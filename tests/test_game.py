@@ -3,10 +3,10 @@ import os
 import unittest
 from unittest.mock import patch, Mock
 
-from pcguvnah.activity import Game, Evidence, GAME
+from pcguvnah.activity import Evidence
 from pcguvnah.auto import Regulator
 from pcguvnah.frames import FrameStats
-from pcguvnah.priority import WORKERS, Demand, worker_times
+from pcguvnah.priority import Demand, worker_times
 from pcguvnah.queueing import Job, run
 from pcguvnah.policy import Need, Policy
 from pcguvnah.widget import description, queue, work
@@ -46,7 +46,7 @@ class GameMode(unittest.TestCase):
         worker.create_time.return_value = 13
         demand = Demand()
         demand.exempt = set()
-        names = {1: "python.exe", 2: GAME, 3: "python.exe"}
+        names = {1: "python.exe", 2: "example-game.exe", 3: "python.exe"}
         clock.side_effect = [
             (12, 0),
             (12, 50),
@@ -60,27 +60,6 @@ class GameMode(unittest.TestCase):
         self.assertEqual(demand.sample(1, names)[0][1], (3, 13))
         self.assertFalse(demand.sample(1, names))
         self.assertFalse(demand.sample(1, names))
-
-    def test_launcher_handoff_and_release(self):
-        game = Game()
-        launcher = {"example-game-launcher.exe"}
-        self.assertEqual(game.detect({"epicgameslauncher.exe"}, 0), "off")
-        self.assertEqual(game.detect(launcher, 2), "launching")
-        self.assertEqual(game.detect(set(), 7), "launching")
-        self.assertEqual(game.detect({GAME}, 10), "playing")
-        self.assertEqual(game.detect(launcher, 15), "playing")
-        self.assertEqual(game.detect(launcher, 20), "off")
-        self.assertEqual(game.detect(launcher, 200), "off")
-        self.assertNotIn(GAME, WORKERS)
-
-    def test_failed_launch_expires(self):
-        game = Game()
-        start = {"example-game-bootstrapper.exe"}
-        self.assertEqual(game.detect(start, 0), "launching")
-        self.assertEqual(game.detect(start, 60), "off")
-        self.assertEqual(game.detect(start, 64), "off")
-        game.detect(set(), 65)
-        self.assertEqual(game.detect(start, 70), "launching")
 
     def test_reserve_and_worker_hysteresis(self):
         controller = Regulator(6)
@@ -135,6 +114,17 @@ class GameMode(unittest.TestCase):
         self.assertNotIn("private-marker", json.dumps(s))
         self.assertEqual(record(4, [], "off")["game_report"]["end"], 4)
         self.assertEqual(record(5, [])["game_report"]["changes"], 0)
+
+    def test_spikes_adapt_to_cadence_and_expire(self):
+        stats = FrameStats()
+        self.assertEqual(stats.add([8.0] * 120)["recent_spikes"], 0)
+        menu = stats.add([33.2, 33.5] * 15)
+        self.assertEqual(menu["hitches"], 15)
+        self.assertEqual(menu["recent_spikes"], 0)
+        self.assertEqual(stats.add([8] * 100 + [25])["recent_spikes"], 1)
+        for _ in range(29):
+            self.assertEqual(stats.add([34] * 30)["recent_spikes"], 1)
+        self.assertEqual(stats.add([34] * 30)["recent_spikes"], 0)
 
     def test_displayed_frame_durations_and_slow_tail(self):
         stats = FrameStats()

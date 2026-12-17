@@ -20,6 +20,10 @@ def main():
         "focus", help="Select a local window owner or worker until it exits"
     )
     focus.add_argument("task", help="Process ID or follow")
+    game = commands.add_parser(
+        "game", help="Recognize a window as a game without pinning it"
+    )
+    game.add_argument("task", help="Window process ID or auto")
     bench = commands.add_parser("compare", help="Run paired vector search batches")
     bench.add_argument("--pairs", type=int, default=8)
     plan = commands.add_parser(
@@ -65,6 +69,11 @@ def main():
                     "Controller did not acknowledge the mode change. Check auto status."
                 )
         print(json.dumps(dict(preference=preference(), controller=live())))
+    elif args.command == "game":
+        from .target import choose_game
+
+        choose_game(0 if args.task == "auto" else int(args.task))
+        print("Game detection updated. Priority follows the active window.")
     elif args.command == "focus":
         from .target import choose
 

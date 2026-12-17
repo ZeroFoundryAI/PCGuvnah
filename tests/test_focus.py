@@ -2,7 +2,6 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from pcguvnah.activity import GAME
 from pcguvnah.agent import Reservations
 from pcguvnah.auto import Advisor, unresolved
 from pcguvnah.frames import FrameStats
@@ -13,27 +12,27 @@ from pcguvnah.widget import description, queue, work
 
 class SelectionTests(unittest.TestCase):
     def setUp(self):
-        self.names = {1: GAME, 2: "code.exe", 3: "python.exe"}
+        self.names = {1: "example-game.exe", 2: "code.exe", 3: "python.exe"}
 
     def test_away_from_game(self):
         self.assertEqual(
-            primary(2, "development", self.names, None, "playing"),
+            primary(2, "development", self.names, None, (1, 2.0)),
             (2, "development", False),
         )
         self.assertEqual(
-            primary(1, "games", self.names, None, "playing"), (1, "games", True)
+            primary(1, "games", self.names, None, (1, 2.0)), (1, "games", True)
         )
-        self.assertNotIn(GAME, PROMOTABLE)
+        self.assertNotIn(self.names[1], PROMOTABLE)
         self.assertNotIn("discord.exe", PROMOTABLE)
         self.assertNotIn("unknown.exe", PROMOTABLE)
 
     def test_explicit_task_wins(self):
         self.assertEqual(
-            primary(2, "development", self.names, (1, 2.0), "playing"),
+            primary(2, "development", self.names, (1, 2.0), (1, 2.0)),
             (1, "games", True),
         )
         self.assertEqual(
-            primary(1, "games", self.names, (3, 2.0), "playing"),
+            primary(1, "games", self.names, (3, 2.0), (1, 2.0)),
             (3, "interactive", False),
         )
 
